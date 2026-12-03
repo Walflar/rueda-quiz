@@ -1,10 +1,42 @@
-
 {
   "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
   "name": "rueda-quiz",
+  "main": "src/index.ts",
   "compatibility_date": "2026-12-03",
   "assets": {
     "directory": "./public",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "GAME_ROOM",
+        "class_name": "GameRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["GameRoom"]
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  // Historial global opcional. Crea la base con:
+  //   npx wrangler d1 create rueda-quiz
+  // y pega aquí el database_id que devuelve. Si no lo configuras, el juego
+  // funciona igual, con antirrepetición dentro de cada partida.
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "rueda-quiz",
+  //     "database_id": "PEGA-AQUI-EL-ID"
+  //   }
+  // ],
+  "observability": {
+    "enabled": true
   }
 }
