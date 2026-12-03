@@ -389,8 +389,40 @@ a {
   height: 100%;
   border-radius: 50%;
   transform: rotate(var(--rot, 0deg));
-  transition: transform 3.2s cubic-bezier(0.12, 0.72, 0.12, 1);
-  will-change: transform;
+  transform-origin: 50% 50%;
+  will-change: transform, filter;
+  backface-visibility: hidden;
+}
+
+.wheel-wrap.is-spinning .wheel::before {
+  box-shadow:
+    0 0 0 10px rgba(255, 209, 102, 0.18),
+    0 0 110px rgba(139, 92, 246, 0.8),
+    inset 0 0 60px rgba(0, 0, 0, 0.45);
+}
+
+.wheel-wrap.is-spinning .wheel-pointer {
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.55))
+    drop-shadow(0 0 14px rgba(255, 209, 102, 0.85));
+}
+
+.wheel-wrap.landed .wheel::before {
+  animation: wheel-land 900ms ease-out;
+}
+
+@keyframes wheel-land {
+  0% {
+    box-shadow:
+      0 0 0 10px rgba(255, 209, 102, 0.55),
+      0 0 150px rgba(255, 209, 102, 0.95),
+      inset 0 0 60px rgba(0, 0, 0, 0.45);
+  }
+  100% {
+    box-shadow:
+      0 0 0 10px rgba(139, 92, 246, 0.16),
+      0 0 60px rgba(139, 92, 246, 0.5),
+      inset 0 0 60px rgba(0, 0, 0, 0.45);
+  }
 }
 
 .wheel::before {
@@ -409,16 +441,22 @@ a {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: conic-gradient(
-    #ef476f 0 45deg,
-    #ffd166 45deg 90deg,
-    #06d6a0 90deg 135deg,
-    #118ab2 135deg 180deg,
-    #8338ec 180deg 225deg,
-    #ff006e 225deg 270deg,
-    #3a86ff 270deg 315deg,
-    #fb5607 315deg 360deg
-  );
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(10, 15, 43, 0.38) 0deg 0.6deg,
+      transparent 0.6deg 45deg
+    ),
+    conic-gradient(
+      #ef476f 0 45deg,
+      #ffd166 45deg 90deg,
+      #06d6a0 90deg 135deg,
+      #118ab2 135deg 180deg,
+      #8338ec 180deg 225deg,
+      #ff006e 225deg 270deg,
+      #3a86ff 270deg 315deg,
+      #fb5607 315deg 360deg
+    );
 }
 
 .wheel-face::after {
@@ -451,6 +489,18 @@ a {
   color: #16122a;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
   line-height: 1.05;
+  transition:
+    color 240ms ease,
+    text-shadow 240ms ease,
+    scale 240ms ease;
+}
+
+.wheel-spoke.winner span {
+  color: #fff;
+  text-shadow:
+    0 0 18px rgba(255, 209, 102, 0.95),
+    0 2px 2px rgba(0, 0, 0, 0.4);
+  scale: 1.14;
 }
 
 .wheel-hub {

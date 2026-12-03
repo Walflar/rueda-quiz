@@ -12,6 +12,7 @@ import {
 import { CATEGORIES, SEGMENT_DEGREES } from '../lib/categories.js';
 import { qrSvg } from '../lib/qr.js';
 import { sound, toggleMuted, isMuted } from '../lib/sound.js';
+import { animateWheel, stopWheel } from '../lib/wheel.js';
 import { burst } from '../lib/confetti.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -119,6 +120,7 @@ export async function renderHost(root, code, params) {
   let lastSpunRound = 0;
   let lastSoundKey = '';
   let lastPhase = '';
+  let lastCountdown = -1;
   let panelSignature = '';
   let animationFrame = 0;
 
@@ -174,7 +176,6 @@ export async function renderHost(root, code, params) {
     if (next.phase === 'spinning' && next.round !== lastSpunRound) {
       lastSpunRound = next.round;
       spinWheel(next);
-      sound.spin();
     }
 
     renderPlayers(next);
@@ -184,25 +185,33 @@ export async function renderHost(root, code, params) {
   }
 
   function spinWheel(next) {
-    const target = next.wheelIndex * SEGMENT_DEGREES + SEGMENT_DEGREES / 2;
-    const desired = (360 - target) % 360;
-    const current = ((wheelRotation % 360) + 360) % 360;
-    let delta = desired - current;
-    while (delta < 0) delta += 360;
-    wheelRotation += 360 * 5 + delta;
+    if (!wheel) return;
 
-    const end = next.spinEndsAt ?? Date.now() + 3200;
-    const duration = Math.max(1500, end - (Date.now() + offset) - 100);
-    if (wheel) {
-      wheel.style.transition = `transform ${duration}ms cubic-bezier(0.12, 0.72, 0.12, 1)`;
-      wheel.style.transform = `rotate(${wheelRotation}deg)`;
-    }
+    const end = next.spinEndsAt ?? Date.now() + 4800;
+    const duration = Math.max(1400, end - (Date.now() + offset) - 120);
+
+    sound.spin();
+    animateWheel(wheel, {
+      targetIndex: next.wheelIndex,
+      duration,
+      from: wheelRotation,
+      onTick: (speed) => sound.tick(speed),
+      onLand: (finalAngle) => {
+        wheelRotation = finalAngle;
+        sound.land();
+      },
+    }).then((finalAngle) => {
+      wheelRotation = finalAngle;
+    });
   }
 
   function playPhaseSound(next) {
     const key = `${next.phase}:${next.round}`;
     if (key === lastSoundKey) return;
-    if (next.phase === 'question') sound.start();
+    if (next.phase === 'question') {
+      if (next.round === 1) sound.start();
+      else sound.roundStart();
+    }
     if (next.phase === 'reveal') {
       const anyCorrect = next.players.some((player) => player.answer === next.correctIndex);
       if (anyCorrect) sound.correct();
@@ -483,6 +492,7 @@ export async function renderHost(root, code, params) {
 
   function updateTimer() {
     if (!state || state.phase !== 'question' || !state.roundEndsAt) {
+      lastCountdown = -1;
       animationFrame = requestAnimationFrame(updateTimer);
       return;
     }
@@ -490,6 +500,7 @@ export async function renderHost(root, code, params) {
     const left = remainingMs(state, offset);
     const total = state.secondsPerQuestion * 1000;
     const percent = Math.max(0, Math.min(100, (left / total) * 100));
+    const secondsLeft = Math.ceil(left / 1000);
 
     const fill = $('#timerFill', root);
     if (fill) {
@@ -498,7 +509,12 @@ export async function renderHost(root, code, params) {
     }
 
     const seconds = $('#secondsLeft', root);
-    if (seconds) seconds.textContent = String(Math.ceil(left / 1000));
+    if (seconds) seconds.textContent = String(secondsLeft);
+
+    if (secondsLeft > 0 && secondsLeft <= 5 && secondsLeft !== lastCountdown) {
+      lastCountdown = secondsLeft;
+      sound.countdown(secondsLeft);
+    }
 
     animationFrame = requestAnimationFrame(updateTimer);
   }
@@ -573,6 +589,7 @@ export async function renderHost(root, code, params) {
 
   return () => {
     cancelAnimationFrame(animationFrame);
+    stopWheel(wheel);
     socket.close();
   };
 }

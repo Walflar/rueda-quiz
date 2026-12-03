@@ -15,6 +15,7 @@ const MAX_PLAYERS = 6;
 const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
 const VALID_ROUNDS = [2, 5, 8, 10, 12];
 const VALID_SECONDS = [10, 15, 20, 30];
+const SPIN_MS = 4800;
 const VALID_DIFFICULTIES: Difficulty[] = ['facil', 'media', 'dificil'];
 
 interface SocketAttachment {
@@ -517,7 +518,7 @@ export class GameRoom extends DurableObject<Env> {
     state.category = CATEGORIES[index]!.name;
     state.phase = 'spinning';
     state.question = null;
-    state.spinEndsAt = Date.now() + 3400;
+    state.spinEndsAt = Date.now() + SPIN_MS;
     state.roundEndsAt = null;
     for (const player of state.players) {
       player.answer = null;

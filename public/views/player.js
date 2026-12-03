@@ -184,6 +184,7 @@ function startSession(root, code, join, session, onRetry) {
   let animationFrame = 0;
   let signature = '';
   let lastSoundKey = '';
+  let lastCountdown = -1;
   let currentSession = session;
 
   const muteButton = $('#muteBtn', root);
@@ -432,7 +433,10 @@ function startSession(root, code, join, session, onRetry) {
   function playSound(next) {
     const key = `${next.phase}:${next.round}`;
     if (key === lastSoundKey) return;
-    if (next.phase === 'question') sound.start();
+    if (next.phase === 'question') {
+      if (next.round === 1) sound.start();
+      else sound.roundStart();
+    }
     if (next.phase === 'reveal') {
       if (next.you?.correct) sound.correct();
       else sound.wrong();
@@ -446,6 +450,7 @@ function startSession(root, code, join, session, onRetry) {
 
   function updateTimer() {
     if (!state || state.phase !== 'question' || !state.roundEndsAt) {
+      lastCountdown = -1;
       animationFrame = requestAnimationFrame(updateTimer);
       return;
     }
@@ -453,6 +458,7 @@ function startSession(root, code, join, session, onRetry) {
     const left = remainingMs(state, offset);
     const total = state.secondsPerQuestion * 1000;
     const percent = Math.max(0, Math.min(100, (left / total) * 100));
+    const secondsLeft = Math.ceil(left / 1000);
 
     const fill = $('#timerFill', root);
     if (fill) {
@@ -461,7 +467,12 @@ function startSession(root, code, join, session, onRetry) {
     }
 
     const seconds = $('#secondsLeft', root);
-    if (seconds) seconds.textContent = String(Math.ceil(left / 1000));
+    if (seconds) seconds.textContent = String(secondsLeft);
+
+    if (secondsLeft > 0 && secondsLeft <= 5 && secondsLeft !== lastCountdown) {
+      lastCountdown = secondsLeft;
+      sound.countdown(secondsLeft);
+    }
 
     animationFrame = requestAnimationFrame(updateTimer);
   }
