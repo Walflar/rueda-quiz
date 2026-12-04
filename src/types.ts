@@ -48,6 +48,8 @@ export interface RoomState {
   roundEndsAt: number | null;
   question: Question | null;
   usedQuestions: string[];
+  /** Respuesta correcta de cada pregunta de usedQuestions (mismo índice). */
+  usedAnswers: string[];
   teamScore: number;
 }
 

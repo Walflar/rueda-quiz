@@ -7,7 +7,7 @@ Concurso familiar de preguntas con ruleta, sala por QR y hasta **6 jugadores**. 
 **Workers AI** y se validan antes de mostrarse.
 
 > Este proyecto partió de la especificación de `ChatGPTproyectoQUIZ.pdf`. La arquitectura elegida
-> es **Cloudflare nativa** (Worker + Durable Objects + Workers AI + D1 opcional) en lugar de
+> es **Cloudflare nativa** (Worker + Durable Objects + Workers AI + D1) en lugar de
 > Next.js + Supabase: un solo despliegue, plan gratuito y sin servidores que mantener.
 
 ## Qué incluye
@@ -19,8 +19,11 @@ Concurso familiar de preguntas con ruleta, sala por QR y hasta **6 jugadores**. 
 - **Dificultad** fácil / media / difícil, **5–12 rondas** y **10–30 s** por pregunta.
 - **Puntuación** por acierto (100 pts + hasta 50 de rapidez).
 - **Reconexión**: si un jugador recarga o pierde la conexión, recupera su sitio y sus puntos.
-- **Preguntas con IA** validadas (4 opciones, una correcta, explicación) y **antirrepetición**
-  dentro de la partida; con D1 también entre partidas.
+- **Preguntas con IA** validadas (4 opciones, una correcta, explicación). Cada ronda elige un
+  subtema y un enfoque al azar, y un editor factual descarta preguntas falsas o ambiguas.
+- **Antirrepetición global con D1**: las preguntas usadas se guardan y no vuelven a aparecer en
+  partidas posteriores (memoria de las últimas 500).
+- **La pregunta se genera mientras la ruleta gira**, así que suele estar lista al terminar.
 - **Respaldo de emergencia**: si Workers AI no está disponible, se usa un banco semilla de 24
   preguntas para que la partida nunca se quede colgada.
 - **Interfaz de concurso**: azul marino/morado/dorado, animaciones, sonidos, confeti y podio.
@@ -58,13 +61,21 @@ npm run dev
 Comprobaciones:
 
 ```bash
-npm run check      # TypeScript
-npm run dry        # bundle de producción sin desplegar
-npm run test:smoke # prueba completa contra el servidor en marcha
+npm run check        # TypeScript
+npm run dry          # bundle de producción sin desplegar
+npm run test:smoke   # prueba completa contra el servidor en marcha
+npm run test:variety # mide variedad y repeticiones del motor de preguntas
 ```
 
 `test:smoke` crea una sala, mete 6 jugadores, rechaza al séptimo, juega dos rondas, comprueba
 que la solución no se filtra antes de tiempo, la puntuación, la reconexión y la clasificación.
+
+`test:variety` juega varias partidas y muestra las preguntas generadas, los milisegundos de cada
+ronda y cuántas se repiten. Acepta `BASE_URL` para apuntar a producción:
+
+```bash
+$env:BASE_URL="https://rueda-quiz.walflar98.workers.dev"; npm run test:variety -- 8
+```
 
 ## Despliegue en Cloudflare
 
@@ -78,20 +89,25 @@ npm run deploy
 El primer despliegue crea la migración del Durable Object (`v1`, SQLite). La web queda en
 `https://rueda-quiz.<tu-subdominio>.workers.dev`.
 
-### Historial global opcional con D1
+### Historial global con D1
 
-Sin D1 el juego funciona igual (antirrepetición dentro de cada partida). Para evitar repetir
-preguntas **entre partidas**:
+La base `rueda-quiz` ya está creada y vinculada como `DB` en `wrangler.jsonc`. La tabla
+`asked_questions` se crea sola en la primera pregunta y guarda el enunciado y la respuesta
+correcta. Cada partida consulta las últimas 500 preguntas y el generador las evita, incluidas
+las de otras personas.
+
+Si necesitas recrearla en otra cuenta:
 
 ```bash
 npx wrangler d1 create rueda-quiz
+# pega el database_id que devuelve en wrangler.jsonc
+npm run deploy
 ```
 
-Copia el `database_id` que devuelve y descomenta el bloque `d1_databases` de `wrangler.jsonc`
-(binding `DB`). La tabla `asked_questions` se crea sola en la primera pregunta. Después:
+Para consultar cuántas preguntas hay guardadas:
 
 ```bash
-npm run deploy
+npx wrangler d1 execute rueda-quiz --remote --command "SELECT COUNT(*) FROM asked_questions"
 ```
 
 ## Bindings
@@ -100,7 +116,7 @@ npm run deploy
 | ----------- | ---------------- | ------------------------------------------------ |
 | `GAME_ROOM` | Durable Object   | Una sala = un DO con WebSocket y estado autoritativo |
 | `AI`        | Workers AI       | Generación de preguntas                          |
-| `DB`        | D1 (opcional)    | Historial global y antirrepetición entre partidas |
+| `DB`        | D1               | Historial global y antirrepetición entre partidas |
 
 ## Estructura
 
@@ -108,7 +124,8 @@ npm run deploy
 src/
   index.ts        Worker: /api/games, /api/games/:code, /api/health
   room.ts         Durable Object GameRoom: fases, WebSocket, timers, puntuación
-  ai.ts           Prompt, parseo y validación de preguntas de Workers AI
+  ai.ts           Prompt, verificación factual y validación de preguntas
+  topics.ts       Subcategorías, enfoques y guía temática por categoría
   seed.ts         24 preguntas de respaldo
   categories.ts   Categorías, colores e iconos
   types.ts        Tipos compartidos y bindings
@@ -117,10 +134,11 @@ public/
   app.js          Router por hash (#/, #/sala/CODE, #/jugar/CODE)
   styles.css      Diseño completo
   views/          landing.js, host.js, player.js
-  lib/            ws.js, api.js, store.js, qr.js, sound.js, confetti.js, dom.js
+  lib/            ws.js, api.js, store.js, qr.js, wheel.js, sound.js, confetti.js, dom.js
   vendor/         qrcode-generator (QR en el navegador)
 tests/
   smoke.mjs       Prueba de humo del flujo completo
+  variety.mjs     Medición de variedad y repeticiones del motor de preguntas
 ```
 
 ## Notas y límites
@@ -132,5 +150,7 @@ tests/
 - El host puede expulsar jugadores y volver al lobby; eso reinicia los marcadores.
 - El enlace de la televisión incluye el token del anfitrión (`?t=...`). No lo compartas fuera de
   casa: quien lo tenga puede controlar la partida.
-- Workers AI puede tardar unos segundos por pregunta; mientras tanto se muestra la fase
-  «Preparando pregunta…».
+- La pregunta se empieza a generar en cuanto gira la ruleta. Normalmente está lista al terminar;
+  si el modelo tarda más, se muestra la fase «Preparando pregunta…».
+- Si Workers AI o D1 fallan, la partida sigue con el banco semilla y la antirrepetición de la
+  propia sala: nunca se queda bloqueada.

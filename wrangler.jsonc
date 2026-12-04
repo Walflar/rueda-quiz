@@ -25,17 +25,14 @@
   "ai": {
     "binding": "AI"
   },
-  // Historial global opcional. Crea la base con:
-  //   npx wrangler d1 create rueda-quiz
-  // y pega aquí el database_id que devuelve. Si no lo configuras, el juego
-  // funciona igual, con antirrepetición dentro de cada partida.
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "rueda-quiz",
-  //     "database_id": "PEGA-AQUI-EL-ID"
-  //   }
-  // ],
+  // Historial global de preguntas: evita repetir hechos entre partidas.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rueda-quiz",
+      "database_id": "9e9b946e-ddac-4f70-a53d-41c4276e24f2"
+    }
+  ],
   "observability": {
     "enabled": true
   }

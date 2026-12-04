@@ -8,7 +8,8 @@ import type {
   RoomState,
 } from './types';
 import { CATEGORIES } from './categories';
-import { generateQuestion, normalize } from './ai';
+import { generateQuestion, isReused, normalize } from './ai';
+import type { UsedQuestion } from './ai';
 import { SEED_QUESTIONS } from './seed';
 
 const MAX_PLAYERS = 6;
@@ -53,6 +54,7 @@ function cleanAvatar(raw: unknown): string {
 export class GameRoom extends DurableObject<Env> {
   private state: RoomState | null = null;
   private historyReady = false;
+  private questionPromise: Promise<Question> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -109,6 +111,7 @@ export class GameRoom extends DurableObject<Env> {
       roundEndsAt: null,
       question: null,
       usedQuestions: [],
+      usedAnswers: [],
       teamScore: 0,
     };
 
@@ -223,7 +226,13 @@ export class GameRoom extends DurableObject<Env> {
       await this.save();
       this.broadcast();
 
-      const question = await this.pickQuestion();
+      // La pregunta se genera mientras la ruleta gira: a estas alturas suele
+      // estar lista y la espera real es casi nula.
+      const pending = this.questionPromise;
+      this.questionPromise = null;
+      const question = pending
+        ? await pending.catch(() => this.pickQuestion())
+        : await this.pickQuestion();
       state.question = question;
       state.phase = 'question';
       state.roundEndsAt = Date.now() + state.secondsPerQuestion * 1000;
@@ -370,6 +379,7 @@ export class GameRoom extends DurableObject<Env> {
     state.round = 0;
     state.teamScore = 0;
     state.usedQuestions = [];
+    state.usedAnswers = [];
     for (const player of state.players) {
       player.score = 0;
       player.points = 0;
@@ -446,6 +456,8 @@ export class GameRoom extends DurableObject<Env> {
     state.spinEndsAt = null;
     state.teamScore = 0;
     state.usedQuestions = [];
+    state.usedAnswers = [];
+    this.questionPromise = null;
     for (const player of state.players) {
       player.score = 0;
       player.points = 0;
@@ -529,6 +541,9 @@ export class GameRoom extends DurableObject<Env> {
     await this.save();
     await this.ctx.storage.setAlarm(state.spinEndsAt);
     this.broadcast();
+
+    // Genera la pregunta en paralelo al giro de la ruleta.
+    this.questionPromise = this.pickQuestion();
   }
 
   /**
@@ -541,22 +556,31 @@ export class GameRoom extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS asked_questions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         text TEXT NOT NULL,
+        answer TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL,
         difficulty TEXT NOT NULL,
         created_at INTEGER NOT NULL
       )`,
     ).run();
+    // Bases creadas con la versión anterior, sin columna answer.
+    try {
+      await this.env.DB.prepare(
+        "ALTER TABLE asked_questions ADD COLUMN answer TEXT NOT NULL DEFAULT ''",
+      ).run();
+    } catch {
+      // La columna ya existe.
+    }
     this.historyReady = true;
   }
 
-  private async globalHistory(): Promise<string[]> {
+  private async globalHistory(): Promise<UsedQuestion[]> {
     if (!this.env.DB) return [];
     try {
       await this.ensureHistory();
       const rows = await this.env.DB.prepare(
-        'SELECT text FROM asked_questions ORDER BY id DESC LIMIT 300',
-      ).all<{ text: string }>();
-      return (rows.results ?? []).map((row) => row.text);
+        'SELECT text, answer FROM asked_questions ORDER BY id DESC LIMIT 500',
+      ).all<{ text: string; answer: string }>();
+      return (rows.results ?? []).map((row) => ({ text: row.text, answer: row.answer }));
     } catch (error) {
       console.warn('Historial D1 no disponible:', error);
       return [];
@@ -568,11 +592,25 @@ export class GameRoom extends DurableObject<Env> {
     try {
       await this.ensureHistory();
       await this.env.DB.prepare(
-        `INSERT INTO asked_questions (text, category, difficulty, created_at)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT INTO asked_questions (text, answer, category, difficulty, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
       )
-        .bind(question.text, question.category, question.difficulty, Date.now())
+        .bind(
+          question.text,
+          question.options[question.correctIndex] ?? '',
+          question.category,
+          question.difficulty,
+          Date.now(),
+        )
         .run();
+
+      // Limpieza ocasional para que la tabla no crezca sin límite.
+      if (Math.random() < 0.05) {
+        await this.env.DB.prepare(
+          `DELETE FROM asked_questions
+           WHERE id NOT IN (SELECT id FROM asked_questions ORDER BY id DESC LIMIT 5000)`,
+        ).run();
+      }
     } catch (error) {
       console.warn('No se pudo guardar la pregunta en D1:', error);
     }
@@ -581,31 +619,50 @@ export class GameRoom extends DurableObject<Env> {
   private async pickQuestion(): Promise<Question> {
     const state = this.state!;
     const category = state.category ?? CATEGORIES[0]!.name;
-    const used = [...(await this.globalHistory()), ...state.usedQuestions];
+    state.usedAnswers ??= [];
+
+    // Memoria global (D1) + memoria de la partida, sin preguntas duplicadas.
+    const merged = new Map<string, UsedQuestion>();
+    for (const item of await this.globalHistory()) {
+      merged.set(normalize(item.text), item);
+    }
+    state.usedQuestions.forEach((text, index) => {
+      merged.set(normalize(text), { text, answer: state.usedAnswers[index] ?? '' });
+    });
+    const used = [...merged.values()];
+
+    // El banco de emergencia también contiene preguntas archiconocidas: la IA
+    // no debe generarlas, para que las partidas se sientan nuevas.
+    const canonical = SEED_QUESTIONS.filter((item) => item.category === category).map((item) => ({
+      text: item.text,
+      answer: item.options[item.correctIndex] ?? '',
+    }));
 
     let question: Question | null = null;
     try {
-      question = await generateQuestion(this.env, category, state.difficulty, used);
+      question = await generateQuestion(this.env, category, state.difficulty, [
+        ...used,
+        ...canonical,
+      ]);
     } catch (error) {
       console.warn('No se pudo usar Workers AI:', error);
     }
 
     if (!question) {
-      const fresh = SEED_QUESTIONS.filter(
-        (item) =>
-          item.category === category &&
-          !used.some((text) => normalize(text) === normalize(item.text)),
-      );
-      const pool = fresh.length
-        ? fresh
-        : SEED_QUESTIONS.filter((item) => item.category === category);
+      const categorySeeds = SEED_QUESTIONS.filter((item) => item.category === category);
+      const fresh = categorySeeds.filter((item) => !isReused(item, used));
+      const pool = fresh.length ? fresh : categorySeeds;
       const base = pool[Math.floor(Math.random() * pool.length)] ?? SEED_QUESTIONS[0]!;
       question = { ...base, difficulty: state.difficulty };
+      console.warn('Usando pregunta de emergencia:', question.text);
     }
 
     state.usedQuestions.push(question.text);
+    state.usedAnswers.push(question.options[question.correctIndex] ?? '');
     if (state.usedQuestions.length > 120) {
-      state.usedQuestions.splice(0, state.usedQuestions.length - 120);
+      const excess = state.usedQuestions.length - 120;
+      state.usedQuestions.splice(0, excess);
+      state.usedAnswers.splice(0, excess);
     }
     await this.rememberQuestion(question);
 

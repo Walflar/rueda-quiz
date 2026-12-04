@@ -519,6 +519,29 @@ a {
   z-index: 5;
 }
 
+/* Ruleta compacta del jugador */
+.player-wheel-wrap {
+  width: clamp(150px, 46vw, 215px);
+  height: clamp(150px, 46vw, 215px);
+  margin: 4px auto 14px;
+}
+
+.player-wheel .wheel-hub {
+  width: 30%;
+  height: 30%;
+  font-size: clamp(20px, 7vw, 30px);
+}
+
+.player-wheel .wheel-spoke span {
+  top: 6%;
+  width: 22%;
+  font-size: clamp(9px, 3vw, 13px);
+}
+
+.player-spin-card h2 {
+  margin-top: 6px;
+}
+
 /* --------------------------------------------------------------- Pantalla TV */
 
 .host-screen {

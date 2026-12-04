@@ -10,6 +10,8 @@ import {
   categoryInfo,
 } from '../lib/dom.js';
 import { sound, toggleMuted, isMuted } from '../lib/sound.js';
+import { animateWheel, stopWheel } from '../lib/wheel.js';
+import { CATEGORIES, SEGMENT_DEGREES } from '../lib/categories.js';
 import { burst } from '../lib/confetti.js';
 
 const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
@@ -269,26 +271,26 @@ function startSession(root, code, join, session, onRetry) {
     }
     signature = nextSignature;
 
+    stopWheel($('#playerWheel', main));
+
     switch (next.phase) {
       case 'lobby':
         main.innerHTML = lobbyMarkup(next);
         break;
       case 'spinning':
+        main.innerHTML = spinningMarkup(next);
+        requestAnimationFrame(() => spinPlayerWheel(next));
+        break;
+      case 'loading': {
+        const info = categoryInfo(next.category);
         main.innerHTML = `
           <div class="center-card">
-            <div class="big-emoji">🎡</div>
-            <h2>La ruleta está girando…</h2>
-            <p class="player-note">Prepara los dedos, la categoría está a punto de salir.</p>
+            <div class="big-emoji">${info.icon}</div>
+            <h2>${escapeHtml(info.name)}</h2>
+            <p class="player-note">La IA está escribiendo una pregunta nueva…</p>
           </div>`;
         break;
-      case 'loading':
-        main.innerHTML = `
-          <div class="center-card">
-            <div class="big-emoji">🧠</div>
-            <h2>Preparando pregunta…</h2>
-            <p class="player-note">La IA está escribiendo una pregunta nueva.</p>
-          </div>`;
-        break;
+      }
       case 'question':
         main.innerHTML = questionMarkup(next);
         break;
@@ -324,6 +326,56 @@ function startSession(root, code, join, session, onRetry) {
         </div>
         <button class="btn btn-ghost btn-block" id="leaveBtn" type="button">Salir de la sala</button>
       </div>`;
+  }
+
+  function spinningMarkup(next) {
+    return `
+      <div class="center-card player-spin-card">
+        <div class="wheel-wrap player-wheel-wrap">
+          <div class="wheel-pointer"></div>
+          <div class="wheel player-wheel" id="playerWheel">
+            <div class="wheel-face"></div>
+            <div class="wheel-labels">
+              ${CATEGORIES.map(
+                (item, index) => `
+                <div class="wheel-spoke" style="--angle:${index * SEGMENT_DEGREES + SEGMENT_DEGREES / 2}deg">
+                  <span>${item.icon}</span>
+                </div>`,
+              ).join('')}
+            </div>
+            <div class="wheel-hub" id="playerWheelHub">🎡</div>
+          </div>
+        </div>
+        <h2 id="playerSpinTitle">La ruleta está girando…</h2>
+        <p class="player-note" id="playerSpinNote">
+          Prepara los dedos, la categoría está a punto de salir.
+        </p>
+      </div>`;
+  }
+
+  function spinPlayerWheel(next) {
+    const wheel = $('#playerWheel', main);
+    if (!wheel) return;
+
+    const end = next.spinEndsAt ?? Date.now() + 4800;
+    // Aterriza ~450 ms antes del cambio de fase para que se vea la categoría.
+    const duration = Math.max(1200, end - (Date.now() + offset) - 450);
+    const info = categoryInfo(next.category);
+
+    animateWheel(wheel, {
+      targetIndex: next.wheelIndex,
+      duration,
+      onLand: () => {
+        const hub = $('#playerWheelHub', main);
+        if (hub) hub.textContent = info.icon;
+
+        const title = $('#playerSpinTitle', main);
+        if (title) title.textContent = `¡${info.name}!`;
+
+        const note = $('#playerSpinNote', main);
+        if (note) note.textContent = 'La pregunta está en camino…';
+      },
+    });
   }
 
   function questionMarkup(next) {
@@ -508,6 +560,7 @@ function startSession(root, code, join, session, onRetry) {
 
   return () => {
     cancelAnimationFrame(animationFrame);
+    stopWheel($('#playerWheel', main));
     socket?.close();
   };
 }
