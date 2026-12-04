@@ -20,6 +20,15 @@ export interface Player {
   answer: number | null;
   answerAt: number | null;
   points: number;
+  /** El anfitrión también puede jugar desde su móvil. */
+  isHost: boolean;
+  /** Aciertos consecutivos. */
+  streak: number;
+  bestStreak: number;
+  correctCount: number;
+  wrongCount: number;
+  /** Mejor tiempo de respuesta correcta, en milisegundos. */
+  fastestMs: number | null;
 }
 
 export interface Question {
@@ -42,6 +51,8 @@ export interface RoomState {
   totalRounds: number;
   secondsPerQuestion: number;
   players: Player[];
+  /** Jugador reservado para el anfitrión, si ha elegido jugar. */
+  hostPlayerId: string | null;
   category: string | null;
   wheelIndex: number;
   spinEndsAt: number | null;

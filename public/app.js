@@ -54,7 +54,7 @@ async function route() {
     }
 
     if (parts[0] === 'jugar' && parts[1]) {
-      cleanup = await renderPlayer(app, parts[1].toUpperCase());
+      cleanup = await renderPlayer(app, parts[1].toUpperCase(), params);
       return;
     }
 

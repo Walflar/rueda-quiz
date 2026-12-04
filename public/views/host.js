@@ -14,8 +14,10 @@ import { qrSvg } from '../lib/qr.js';
 import { sound, toggleMuted, isMuted } from '../lib/sound.js';
 import { animateWheel, stopWheel } from '../lib/wheel.js';
 import { burst } from '../lib/confetti.js';
+import { computeAwards } from '../lib/awards.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
+const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
 
 function optionTag(value, label, current) {
   return `<option value="${value}" ${String(value) === String(current) ? 'selected' : ''}>${label}</option>`;
@@ -91,12 +93,55 @@ export async function renderHost(root, code, params) {
 
       <footer class="players-bar" id="playersBar"></footer>
     </div>
+
+    <div class="modal" id="hostPlayModal" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>Jugar también</h2>
+          <button class="modal-close" data-action="closeHostPlay" type="button" aria-label="Cerrar">✕</button>
+        </div>
+        <p class="player-note">
+          Elige avatar y nombre. Después abre el mando en tu móvil y responde desde ahí:
+          la televisión seguirá mostrando el juego.
+        </p>
+        <div class="avatar-picker" id="hostAvatarPicker">
+          ${AVATARS.map(
+            (option) =>
+              `<button class="avatar-option" data-host-avatar="${option}" type="button">${option}</button>`,
+          ).join('')}
+        </div>
+        <div class="field">
+          <label for="hostPlayerName">Tu nombre</label>
+          <input
+            class="input"
+            id="hostPlayerName"
+            maxlength="14"
+            placeholder="Ej. Carlos"
+            autocomplete="nickname"
+          />
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-action="closeHostPlay" type="button">Cancelar</button>
+          <button class="btn btn-gold" data-action="confirmHostPlay" type="button">Entrar a jugar</button>
+        </div>
+      </div>
+    </div>
   `;
 
   const wheel = $('#wheel', root);
   const labels = $('#wheelLabels', root);
   const panel = $('#panel', root);
   const playersBar = $('#playersBar', root);
+  const playModal = $('#hostPlayModal', root);
+  const hostNameInput = $('#hostPlayerName', root);
+  let hostAvatar = AVATARS[Math.floor(Math.random() * AVATARS.length)];
+
+  function paintHostAvatars() {
+    root.querySelectorAll('[data-host-avatar]').forEach((element) => {
+      element.classList.toggle('active', element.dataset.hostAvatar === hostAvatar);
+    });
+  }
+  paintHostAvatars();
 
   if (labels) {
     labels.innerHTML = CATEGORIES.map(
@@ -178,10 +223,36 @@ export async function renderHost(root, code, params) {
       spinWheel(next);
     }
 
+    if (next.hostPlayer && playModal && !playModal.hidden) {
+      closeHostPlay();
+    }
+
     renderPlayers(next);
     renderPanel(next);
     playPhaseSound(next);
     updateTimer();
+  }
+
+  function openHostPlay() {
+    if (!playModal) return;
+    playModal.hidden = false;
+    paintHostAvatars();
+    hostNameInput?.focus();
+  }
+
+  function closeHostPlay() {
+    if (playModal) playModal.hidden = true;
+  }
+
+  function confirmHostPlay() {
+    const name = hostNameInput?.value.trim().replace(/\s+/g, ' ') ?? '';
+    if (name.length < 2) {
+      showToast('Escribe un nombre de al menos 2 caracteres', 'error');
+      hostNameInput?.focus();
+      return;
+    }
+    sound.unlock();
+    socket.send({ type: 'hostJoin', name, avatar: hostAvatar });
   }
 
   function spinWheel(next) {
@@ -227,6 +298,14 @@ export async function renderHost(root, code, params) {
 
   function renderPlayers(next) {
     if (!playersBar) return;
+    // En el lobby los jugadores ya se ven en el panel; la barra inferior se
+    // reserva para la partida y así la pantalla cabe sin scroll.
+    if (next.phase === 'lobby') {
+      playersBar.hidden = true;
+      playersBar.innerHTML = '';
+      return;
+    }
+    playersBar.hidden = false;
     if (!next.players.length) {
       playersBar.innerHTML = '<div class="empty-slot">Los jugadores aparecerán aquí…</div>';
       return;
@@ -237,9 +316,10 @@ export async function renderHost(root, code, params) {
         <div class="player-chip ${player.connected ? '' : 'offline'} ${player.answered ? 'answered' : ''}">
           <span class="avatar">${player.avatar}</span>
           <div class="meta">
-            <span class="name">${escapeHtml(player.name)}</span>
+            <span class="name">${escapeHtml(player.name)}${player.isHost ? ' 👑' : ''}</span>
             <span class="score">${player.score} pts</span>
           </div>
+          ${player.streak >= 2 ? `<span class="chip-streak" title="Racha de ${player.streak}">🔥${player.streak}</span>` : ''}
           ${player.answered ? '<span class="ready-dot"></span>' : ''}
         </div>`,
       )
@@ -252,8 +332,10 @@ export async function renderHost(root, code, params) {
       next.round,
       next.question?.text ?? '',
       next.players.length,
+      next.hostPlayer?.id ?? '',
+      next.hostPlayer?.connected ? 1 : 0,
       next.players
-        .map((player) => `${player.id}:${player.answered ? 1 : 0}:${player.points}:${player.connected ? 1 : 0}`)
+        .map((player) => `${player.id}:${player.answered ? 1 : 0}:${player.points}:${player.connected ? 1 : 0}:${player.streak ?? 0}`)
         .join('|'),
     ].join('::');
 
@@ -304,7 +386,7 @@ export async function renderHost(root, code, params) {
 
   function lobbyMarkup(next) {
     const playUrl = `${location.origin}/#/jugar/${next.code}`;
-    const slots = Array.from({ length: 6 }, (_, index) => {
+    const slots = Array.from({ length: 7 }, (_, index) => {
       const player = next.players[index];
       if (!player) {
         return `<div class="empty-slot">＋ Esperando jugador ${index + 1}</div>`;
@@ -312,12 +394,13 @@ export async function renderHost(root, code, params) {
       return `
         <div class="lobby-player">
           <span class="avatar">${player.avatar}</span>
-          <span class="name">${escapeHtml(player.name)}</span>
+          <span class="name">${escapeHtml(player.name)}${player.isHost ? ' 👑' : ''}</span>
           <button class="remove" data-action="kick" data-player-id="${player.id}" title="Expulsar">✕</button>
         </div>`;
     }).join('');
 
     return `
+      ${hostPlayMarkup(next)}
       <div class="lobby-grid">
         <div class="code-box">
           <div class="code-label">Código de sala</div>
@@ -329,12 +412,15 @@ export async function renderHost(root, code, params) {
             Escanea el QR para jugar<br />
             <strong>${escapeHtml(location.host)}/#/jugar/${next.code}</strong>
           </div>
+          <button class="btn btn-ghost btn-block" data-action="copyScreen" type="button">
+            Copiar enlace de la TV
+          </button>
         </div>
 
         <div style="display:grid;gap:14px">
           <div class="field">
-            <span class="label">Jugadores (${next.players.length}/6)</span>
-            <div class="lobby-players">${slots}</div>
+            <span class="label">Jugadores (${next.players.length}/7)</span>
+            <div class="lobby-players compact">${slots}</div>
           </div>
 
           <div class="settings">
@@ -379,12 +465,52 @@ export async function renderHost(root, code, params) {
           }>
             ${next.players.length ? 'Empezar partida' : 'Esperando jugadores…'}
           </button>
-          <button class="btn btn-ghost btn-block" data-action="copyScreen" type="button">
-            Copiar enlace para la televisión
-          </button>
         </div>
       </div>
     `;
+  }
+
+  function hostPlayMarkup(next) {
+    const hostPlayer = next.hostPlayer;
+    if (!hostPlayer) {
+      return `
+        <div class="host-play">
+          <div class="host-play-info">
+            <div>
+              <strong>¿También quieres jugar?</strong>
+              <span class="host-play-sub">Reserva tu sitio y responde desde tu móvil.</span>
+            </div>
+          </div>
+          <button class="btn btn-purple" data-action="hostJoin" type="button">
+            🎮 Jugar también
+          </button>
+        </div>`;
+    }
+
+    const controllerUrl = `${location.origin}/#/jugar/${next.code}?p=${encodeURIComponent(
+      hostPlayer.token,
+    )}`;
+
+    return `
+      <div class="host-play is-playing">
+        <div class="host-play-info">
+          <span class="avatar">${hostPlayer.avatar}</span>
+          <div>
+            <strong>Estás jugando como ${escapeHtml(hostPlayer.name)} 👑</strong>
+            <span class="host-play-sub">
+              ${hostPlayer.connected ? 'Mando conectado' : 'Abre el mando en tu móvil'}
+            </span>
+            <span class="host-play-note">Mando personal: no lo compartas.</span>
+          </div>
+        </div>
+        <div class="qr qr-small">${qrSvg(controllerUrl)}</div>
+        <div class="host-play-actions">
+          <a class="btn btn-ghost" href="${controllerUrl}" target="_blank" rel="noopener">
+            Abrir mando
+          </a>
+          <button class="remove" data-action="hostLeave" type="button" title="Dejar de jugar">✕</button>
+        </div>
+      </div>`;
   }
 
   function questionMarkup(next, reveal) {
@@ -416,13 +542,18 @@ export async function renderHost(root, code, params) {
               answer === null || answer === undefined
                 ? 'Sin respuesta'
                 : question.options[answer] ?? '—';
+            const multiplier = player.multiplier ?? 1;
+            const streakTag =
+              correct && multiplier > 1
+                ? `<span class="streak-tag">x${multiplier}</span>`
+                : '';
             return `
               <div class="result-row ${correct ? 'correct' : ''}">
                 <span class="avatar">${player.avatar}</span>
-                <span class="name">${escapeHtml(player.name)}<br /><small style="color:var(--muted);font-weight:600">${escapeHtml(
+                <span class="name">${escapeHtml(player.name)}${player.isHost ? ' 👑' : ''}<br /><small style="color:var(--muted);font-weight:600">${escapeHtml(
                   answerText,
                 )}</small></span>
-                <span class="pts ${player.points ? '' : 'zero'}">+${player.points}</span>
+                <span class="pts ${player.points ? '' : 'zero'}">+${player.points}${streakTag}</span>
               </div>`;
           })
           .join('')
@@ -451,6 +582,7 @@ export async function renderHost(root, code, params) {
   function finishedMarkup(next) {
     const ranked = ranking(next.players);
     const medals = ['🥇', '🥈', '🥉'];
+    const awards = computeAwards(next.players);
 
     const rows = ranked
       .map(
@@ -458,11 +590,31 @@ export async function renderHost(root, code, params) {
         <div class="podium-row ${index === 0 ? 'first' : ''}">
           <span class="pos">${medals[index] ?? `${index + 1}º`}</span>
           <span class="avatar">${player.avatar}</span>
-          <span class="name">${escapeHtml(player.name)}</span>
+          <span class="name">${escapeHtml(player.name)}${player.isHost ? ' 👑' : ''}</span>
           <span class="score">${next.mode === 'cooperative' ? `+${player.score}` : `${player.score} pts`}</span>
         </div>`,
       )
       .join('');
+
+    const awardsMarkup = awards.length
+      ? `<div class="awards">
+           <div class="awards-title">Premios de la partida</div>
+           <div class="awards-grid">
+             ${awards
+               .map(
+                 (award) => `
+               <div class="award">
+                 <span class="award-icon">${award.icon}</span>
+                 <div class="award-copy">
+                   <strong>${award.title}</strong>
+                   <span>${escapeHtml(award.player.name)} · ${escapeHtml(award.detail)}</span>
+                 </div>
+               </div>`,
+               )
+               .join('')}
+           </div>
+         </div>`
+      : '';
 
     const title =
       next.mode === 'cooperative'
@@ -476,6 +628,7 @@ export async function renderHost(root, code, params) {
       </div>
       <h2 class="question-text">${title}</h2>
       <div class="podium">${rows}</div>
+      ${awardsMarkup}
       <button class="btn btn-gold btn-lg btn-block" data-action="restart">
         Volver a la sala de espera
       </button>
@@ -486,7 +639,9 @@ export async function renderHost(root, code, params) {
     const counter = $('#answeredCount', root);
     if (!counter || next.phase !== 'question') return;
     const connected = next.players.filter((player) => player.connected).length;
-    const answered = next.players.filter((player) => player.answered).length;
+    const answered = next.players.filter(
+      (player) => player.connected && player.answered,
+    ).length;
     counter.textContent = `${answered}/${connected} respuestas`;
   }
 
@@ -556,6 +711,16 @@ export async function renderHost(root, code, params) {
       return;
     }
 
+    if (action === 'hostJoin') {
+      openHostPlay();
+      return;
+    }
+
+    if (action === 'hostLeave') {
+      socket.send({ type: 'hostLeave' });
+      return;
+    }
+
     if (action === 'copyCode') {
       copyText(state?.code ?? code, 'Código copiado');
       return;
@@ -573,6 +738,29 @@ export async function renderHost(root, code, params) {
     if (target.id === 'setDifficulty') settings.difficulty = target.value;
     if (target.id === 'setRounds') settings.rounds = Number(target.value);
     if (target.id === 'setSeconds') settings.seconds = Number(target.value);
+  });
+
+  playModal?.addEventListener('click', (event) => {
+    const actionEl = event.target.closest('[data-action]');
+    if (actionEl) {
+      if (actionEl.dataset.action === 'closeHostPlay') closeHostPlay();
+      if (actionEl.dataset.action === 'confirmHostPlay') confirmHostPlay();
+      return;
+    }
+    const avatarEl = event.target.closest('[data-host-avatar]');
+    if (avatarEl) {
+      hostAvatar = avatarEl.dataset.hostAvatar;
+      paintHostAvatars();
+      sound.click();
+    }
+  });
+
+  hostNameInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') confirmHostPlay();
+  });
+
+  playModal?.addEventListener('click', (event) => {
+    if (event.target === playModal) closeHostPlay();
   });
 
   $('#muteBtn', root)?.addEventListener('click', () => {

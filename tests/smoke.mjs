@@ -4,9 +4,9 @@
  * Arranca `npm run dev` en otra terminal y ejecuta:
  *   node tests/smoke.mjs
  *
- * Comprueba: creación de sala, 6 jugadores, rechazo del séptimo, inicio de
- * partida, preguntas sin filtrar la respuesta, respuestas simultáneas, puntuación,
- * reconexión y clasificación final.
+ * Comprueba: creación de sala, anfitrión jugador, 6 invitados, rechazo del
+ * octavo jugador, inicio de partida, preguntas sin filtrar la respuesta,
+ * respuestas simultáneas, puntuación, reconexión y clasificación final.
  */
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:8787';
@@ -102,6 +102,17 @@ async function main() {
   await host.state((state) => state.phase === 'lobby', 'estado inicial del anfitrión');
   console.log('✅ Anfitrión conectado');
 
+  host.send({ type: 'hostJoin', name: 'Anfitrión', avatar: '🐼' });
+  const hostPlayerState = (
+    await host.state(
+      (state) => state.players.length === 1 && Boolean(state.hostPlayer),
+      'anfitrión como jugador',
+    )
+  ).state;
+  assert(hostPlayerState.players[0].isHost, 'El anfitrión debe estar marcado como jugador');
+  assert(hostPlayerState.hostPlayer.token, 'El anfitrión debe recibir su enlace de mando');
+  console.log('✅ Anfitrión dentro como jugador');
+
   const players = [];
   for (let index = 0; index < 6; index += 1) {
     const client = makeClient(wsUrl(created.code, 'player'));
@@ -116,20 +127,20 @@ async function main() {
       `bienvenida del jugador ${index + 1}`,
     );
     await client.state(
-      (state) => state.players.length === index + 1,
-      `lista con ${index + 1} jugadores`,
+      (state) => state.players.length === index + 2,
+      `lista con ${index + 2} jugadores`,
     );
     players.push({ ...client, token: welcome.token, id: welcome.playerId });
   }
-  console.log('✅ 6 jugadores dentro');
+  console.log('✅ 6 invitados dentro');
 
-  const seventh = makeClient(wsUrl(created.code, 'player'));
-  await seventh.openPromise;
-  seventh.send({ type: 'join', name: 'Jugador 7', avatar: '🐼' });
-  const seventhError = await seventh.error('rechazo del séptimo jugador');
-  assert(seventhError.code === 'full', 'El séptimo jugador debería ser rechazado');
-  seventh.close();
-  console.log('✅ Séptimo jugador rechazado');
+  const eighth = makeClient(wsUrl(created.code, 'player'));
+  await eighth.openPromise;
+  eighth.send({ type: 'join', name: 'Jugador 8', avatar: '🐼' });
+  const eighthError = await eighth.error('rechazo del octavo jugador');
+  assert(eighthError.code === 'full', 'El octavo jugador debería ser rechazado');
+  eighth.close();
+  console.log('✅ Octavo jugador rechazado');
 
   host.send({
     type: 'start',
@@ -194,7 +205,7 @@ async function main() {
   host.send({ type: 'next' });
   const finished = (await host.state((state) => state.phase === 'finished', 'clasificación final'))
     .state;
-  assert(finished.players.length === 6, 'La clasificación debe mantener a los 6 jugadores');
+  assert(finished.players.length === 7, 'La clasificación debe mantener a los 7 jugadores');
   console.log('✅ Clasificación final');
 
   players.forEach((player) => player.close());

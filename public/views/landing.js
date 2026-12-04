@@ -7,7 +7,7 @@ export function renderLanding(root) {
   root.innerHTML = `
     <main class="landing">
       <div class="landing-inner">
-        <div class="eyebrow">Concurso familiar · Hasta 6 jugadores</div>
+        <div class="eyebrow">Concurso familiar · Hasta 7 jugadores</div>
         <h1 class="logo-title">Rueda<span>Quiz</span></h1>
         <div class="landing-wheel" aria-hidden="true">🎯</div>
         <p class="landing-sub">
@@ -18,7 +18,7 @@ export function renderLanding(root) {
         <div class="landing-cards">
           <section class="card">
             <h2>🎬 Soy el anfitrión</h2>
-            <p>Crea una sala, ponla en la televisión o el portátil y deja que los móviles entren con el QR.</p>
+            <p>Crea una sala, ponla en la televisión o el portátil y deja que los móviles entren con el QR. Tú también puedes jugar desde tu móvil.</p>
             <button class="btn btn-gold btn-lg btn-block" id="createGame" type="button">
               Crear partida
             </button>

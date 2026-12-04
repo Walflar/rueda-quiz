@@ -13,6 +13,7 @@ import { sound, toggleMuted, isMuted } from '../lib/sound.js';
 import { animateWheel, stopWheel } from '../lib/wheel.js';
 import { CATEGORIES, SEGMENT_DEGREES } from '../lib/categories.js';
 import { burst } from '../lib/confetti.js';
+import { computeAwards } from '../lib/awards.js';
 
 const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -115,7 +116,16 @@ function joinScreen(root, code, errorMessage, onJoin) {
   input?.focus();
 }
 
-export async function renderPlayer(root, code) {
+export async function renderPlayer(root, code, params) {
+  // Enlace de mando del anfitrión: entra directamente con su jugador reservado.
+  const controllerToken = params?.get('p')?.trim() || '';
+  if (controllerToken) {
+    const current = getPlayer(code);
+    if (!current || current.token !== controllerToken) {
+      setPlayer(code, { token: controllerToken, playerId: '', name: '', avatar: '' });
+    }
+  }
+
   const info = await checkGame(code).catch(() => ({ exists: true }));
   if (info.exists === false) {
     screenMessage(root, 'Sala no encontrada', 'Ese código no existe. Revisa el código de la pantalla.');
@@ -133,8 +143,8 @@ export async function renderPlayer(root, code) {
     return () => {};
   }
 
-  if (!session && typeof info.players === 'number' && info.players >= 6) {
-    screenMessage(root, 'Sala completa', 'Ya hay 6 jugadores. Espera a que se libere un sitio.');
+  if (!session && typeof info.players === 'number' && info.players >= 7) {
+    screenMessage(root, 'Sala completa', 'Ya hay 7 jugadores. Espera a que se libere un sitio.');
     return () => {};
   }
 
@@ -227,6 +237,12 @@ function startSession(root, code, join, session, onRetry) {
         render(next);
       },
       onError: (message) => {
+        if (message.code === 'session') {
+          clearPlayer(code);
+          socket?.close();
+          onRetry(message.message);
+          return;
+        }
         if (message.code === 'started') {
           clearPlayer(code);
           socket?.close();
@@ -252,7 +268,7 @@ function startSession(root, code, join, session, onRetry) {
     const you = next.you;
     if (you) {
       if (myAvatar) myAvatar.textContent = you.avatar;
-      if (myName) myName.textContent = you.name;
+      if (myName) myName.textContent = `${you.name}${you.isHost ? ' 👑' : ''}`;
       if (myScore) myScore.textContent = String(you.score);
     }
 
@@ -311,14 +327,20 @@ function startSession(root, code, join, session, onRetry) {
       <div class="center-card">
         <div class="big-emoji">${you?.avatar ?? '🎮'}</div>
         <h2>¡Estás dentro${you ? `, ${escapeHtml(you.name)}` : ''}!</h2>
-        <p class="player-note">Esperando a que el anfitrión empiece la partida…</p>
+        <p class="player-note">
+          ${
+            you?.isHost
+              ? 'Cuando quieras, pulsa «Empezar partida» en la pantalla principal.'
+              : 'Esperando a que el anfitrión empiece la partida…'
+          }
+        </p>
         <div class="lobby-players" style="width:100%">
           ${next.players
             .map(
               (player) => `
               <div class="lobby-player">
                 <span class="avatar">${player.avatar}</span>
-                <span class="name">${escapeHtml(player.name)}</span>
+                <span class="name">${escapeHtml(player.name)}${player.isHost ? ' 👑' : ''}</span>
                 ${player.id === you?.id ? '<span class="pill" style="padding:4px 9px;font-size:9px">Tú</span>' : ''}
               </div>`,
             )
@@ -384,6 +406,8 @@ function startSession(root, code, join, session, onRetry) {
     const you = next.you;
     const answered = you?.answer !== null && you?.answer !== undefined;
     const category = categoryInfo(next.category);
+    const streak = you?.streak ?? 0;
+    const nextMultiplier = you?.nextMultiplier ?? 1;
 
     return `
       <div class="player-timer">
@@ -393,6 +417,12 @@ function startSession(root, code, join, session, onRetry) {
         </div>
         <div class="timer"><div class="timer-fill" id="timerFill"></div></div>
       </div>
+
+      ${
+        streak >= 2
+          ? `<div class="streak-badge">🔥 Racha de ${streak} · próximo acierto x${nextMultiplier}</div>`
+          : ''
+      }
 
       <h2 class="player-question">${escapeHtml(question.text)}</h2>
 
@@ -428,11 +458,18 @@ function startSession(root, code, join, session, onRetry) {
     const answered = you?.answer !== null && you?.answer !== undefined;
     const badgeClass = !answered ? 'wait' : correct ? 'ok' : 'ko';
     const badgeText = !answered ? 'Sin respuesta' : correct ? '¡Correcto!' : 'Incorrecto';
+    const streak = you?.streak ?? 0;
+    const multiplier = you?.multiplier ?? 1;
 
     return `
       <div class="center-card">
         <div class="reveal-badge ${badgeClass}">${badgeText}</div>
         <div class="points-big ${you?.points ? '' : 'zero'}">+${you?.points ?? 0}</div>
+        ${
+          correct && streak >= 2
+            ? `<div class="streak-badge">🔥 Racha de ${streak}${multiplier > 1 ? ` · x${multiplier}` : ''}</div>`
+            : ''
+        }
         <p class="player-note">
           ${
             correct
@@ -469,6 +506,7 @@ function startSession(root, code, join, session, onRetry) {
     const ranked = ranking(next.players);
     const position = ranked.findIndex((player) => player.id === you?.id) + 1;
     const total = next.mode === 'cooperative' ? next.teamScore : you?.score ?? 0;
+    const mine = computeAwards(next.players).filter((award) => award.player.id === you?.id);
 
     return `
       <div class="center-card">
@@ -478,6 +516,27 @@ function startSession(root, code, join, session, onRetry) {
         <p class="player-note">
           ${next.mode === 'cooperative' ? 'Puntos del equipo' : 'Tus puntos'}
         </p>
+        ${
+          mine.length
+            ? `<div class="awards mine">
+                 <div class="awards-title">Tus premios</div>
+                 <div class="awards-grid">
+                   ${mine
+                     .map(
+                       (award) => `
+                     <div class="award">
+                       <span class="award-icon">${award.icon}</span>
+                       <div class="award-copy">
+                         <strong>${award.title}</strong>
+                         <span>${escapeHtml(award.detail)}</span>
+                       </div>
+                     </div>`,
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : ''
+        }
         <p class="player-note">Espera a que el anfitrión inicie otra partida.</p>
       </div>`;
   }

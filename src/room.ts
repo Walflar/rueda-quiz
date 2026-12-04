@@ -12,7 +12,7 @@ import { generateQuestion, isReused, normalize } from './ai';
 import type { UsedQuestion } from './ai';
 import { SEED_QUESTIONS } from './seed';
 
-const MAX_PLAYERS = 6;
+const MAX_PLAYERS = 7;
 const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
 const VALID_ROUNDS = [2, 5, 8, 10, 12];
 const VALID_SECONDS = [10, 15, 20, 30];
@@ -49,6 +49,45 @@ function cleanAvatar(raw: unknown): string {
   const avatar = String(raw ?? '');
   if (AVATARS.includes(avatar)) return avatar;
   return AVATARS[Math.floor(Math.random() * AVATARS.length)] ?? '🦊';
+}
+
+/** Multiplicador por aciertos consecutivos: x2 desde 3, x3 desde 4 y x4 desde 5. */
+function streakMultiplier(streak: number): number {
+  if (streak >= 5) return 4;
+  if (streak >= 4) return 3;
+  if (streak >= 3) return 2;
+  return 1;
+}
+
+function makePlayer(name: string, avatar: string, isHost = false): Player {
+  return {
+    id: crypto.randomUUID(),
+    name,
+    avatar,
+    token: randomToken(),
+    score: 0,
+    connected: true,
+    joinedAt: Date.now(),
+    answer: null,
+    answerAt: null,
+    points: 0,
+    isHost,
+    streak: 0,
+    bestStreak: 0,
+    correctCount: 0,
+    wrongCount: 0,
+    fastestMs: null,
+  };
+}
+
+function hostPlayerInfo(player: Player): Record<string, unknown> {
+  return {
+    id: player.id,
+    name: player.name,
+    avatar: player.avatar,
+    token: player.token,
+    connected: player.connected,
+  };
 }
 
 export class GameRoom extends DurableObject<Env> {
@@ -105,6 +144,7 @@ export class GameRoom extends DurableObject<Env> {
       totalRounds: 8,
       secondsPerQuestion: 20,
       players: [],
+      hostPlayerId: null,
       category: null,
       wheelIndex: 0,
       spinEndsAt: null,
@@ -166,6 +206,12 @@ export class GameRoom extends DurableObject<Env> {
           break;
         case 'join':
           await this.onJoin(ws, attachment, data);
+          break;
+        case 'hostJoin':
+          await this.onHostJoin(ws, attachment, data);
+          break;
+        case 'hostLeave':
+          await this.onHostLeave(ws, attachment);
           break;
         case 'start':
           await this.onStart(ws, attachment, data);
@@ -276,6 +322,17 @@ export class GameRoom extends DurableObject<Env> {
     const token = String(data.token ?? attachment.token ?? '');
     let player = token ? state.players.find((item) => item.token === token) : undefined;
 
+    // Un token que ya no existe (mando caducado o jugador expulsado) no debe
+    // crear un jugador nuevo: se pide volver a entrar con el código.
+    if (token && !player) {
+      this.send(ws, {
+        type: 'error',
+        code: 'session',
+        message: 'Tu enlace de mando ya no es válido. Vuelve a entrar con el código de la sala.',
+      });
+      return;
+    }
+
     if (!player) {
       if (state.phase !== 'lobby') {
         this.send(ws, {
@@ -289,7 +346,7 @@ export class GameRoom extends DurableObject<Env> {
         this.send(ws, {
           type: 'error',
           code: 'full',
-          message: 'La sala está completa: el máximo es 6 jugadores.',
+          message: 'La sala está completa: el máximo es 7 jugadores.',
         });
         return;
       }
@@ -312,18 +369,7 @@ export class GameRoom extends DurableObject<Env> {
         return;
       }
 
-      player = {
-        id: crypto.randomUUID(),
-        name,
-        avatar: cleanAvatar(data.avatar),
-        token: randomToken(),
-        score: 0,
-        connected: true,
-        joinedAt: Date.now(),
-        answer: null,
-        answerAt: null,
-        points: 0,
-      };
+      player = makePlayer(name, cleanAvatar(data.avatar));
       state.players.push(player);
     } else {
       player.connected = true;
@@ -345,6 +391,98 @@ export class GameRoom extends DurableObject<Env> {
       name: player.name,
       avatar: player.avatar,
     });
+    this.broadcast();
+  }
+
+  /** El anfitrión se reserva un sitio para jugar desde su móvil. */
+  private async onHostJoin(
+    ws: WebSocket,
+    attachment: SocketAttachment,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    if (attachment.role !== 'host') {
+      this.send(ws, { type: 'error', message: 'Solo el anfitrión puede usar esta opción' });
+      return;
+    }
+
+    const state = this.state!;
+    if (state.phase !== 'lobby') {
+      this.send(ws, {
+        type: 'error',
+        message: 'Solo puedes unirte como jugador en la sala de espera',
+      });
+      return;
+    }
+
+    const existing = state.hostPlayerId
+      ? state.players.find((item) => item.id === state.hostPlayerId)
+      : undefined;
+    if (existing) {
+      this.send(ws, { type: 'hostPlayer', player: hostPlayerInfo(existing) });
+      this.sendState(ws, attachment);
+      return;
+    }
+
+    if (state.players.length >= MAX_PLAYERS) {
+      this.send(ws, {
+        type: 'error',
+        code: 'full',
+        message: 'La sala está completa: el máximo es 7 jugadores.',
+      });
+      return;
+    }
+
+    const name = cleanName(data.name);
+    if (name.length < 2) {
+      this.send(ws, {
+        type: 'error',
+        code: 'name',
+        message: 'Escribe un nombre de al menos 2 caracteres.',
+      });
+      return;
+    }
+    if (state.players.some((item) => normalize(item.name) === normalize(name))) {
+      this.send(ws, {
+        type: 'error',
+        code: 'name',
+        message: 'Ese nombre ya está en uso. Prueba con otro.',
+      });
+      return;
+    }
+
+    const player = makePlayer(name, cleanAvatar(data.avatar), true);
+    // El mando aún no está abierto: no cuenta como jugador activo hasta que
+    // su móvil se conecte con el enlace.
+    player.connected = false;
+    state.players.push(player);
+    state.hostPlayerId = player.id;
+
+    await this.save();
+    this.broadcast();
+  }
+
+  /** El anfitrión deja de jugar y libera su sitio. */
+  private async onHostLeave(ws: WebSocket, attachment: SocketAttachment): Promise<void> {
+    if (attachment.role !== 'host') return;
+    const state = this.state!;
+    if (state.phase !== 'lobby' || !state.hostPlayerId) return;
+
+    const playerId = state.hostPlayerId;
+    state.players = state.players.filter((item) => item.id !== playerId);
+    state.hostPlayerId = null;
+
+    for (const socket of this.ctx.getWebSockets()) {
+      const socketAttachment = (socket.deserializeAttachment() ?? {}) as SocketAttachment;
+      if (socketAttachment.playerId === playerId) {
+        try {
+          socket.close(4001, 'El anfitrión ha dejado de jugar');
+        } catch {
+          // El socket ya podía estar cerrado.
+        }
+      }
+    }
+
+    await this.save();
     this.broadcast();
   }
 
@@ -385,6 +523,11 @@ export class GameRoom extends DurableObject<Env> {
       player.points = 0;
       player.answer = null;
       player.answerAt = null;
+      player.streak = 0;
+      player.bestStreak = 0;
+      player.correctCount = 0;
+      player.wrongCount = 0;
+      player.fastestMs = null;
     }
 
     await this.startRound();
@@ -463,6 +606,11 @@ export class GameRoom extends DurableObject<Env> {
       player.points = 0;
       player.answer = null;
       player.answerAt = null;
+      player.streak = 0;
+      player.bestStreak = 0;
+      player.correctCount = 0;
+      player.wrongCount = 0;
+      player.fastestMs = null;
     }
 
     await this.save();
@@ -487,6 +635,7 @@ export class GameRoom extends DurableObject<Env> {
     if (index === -1) return;
 
     state.players.splice(index, 1);
+    if (state.hostPlayerId === playerId) state.hostPlayerId = null;
 
     for (const socket of this.ctx.getWebSockets()) {
       const socketAttachment = (socket.deserializeAttachment() ?? {}) as SocketAttachment;
@@ -506,6 +655,7 @@ export class GameRoom extends DurableObject<Env> {
   private async onLeave(ws: WebSocket, attachment: SocketAttachment): Promise<void> {
     const state = this.state!;
     if (attachment.role === 'player' && attachment.playerId && state.phase === 'lobby') {
+      if (state.hostPlayerId === attachment.playerId) state.hostPlayerId = null;
       state.players = state.players.filter((item) => item.id !== attachment.playerId);
       await this.save();
       this.broadcast();
@@ -679,13 +829,35 @@ export class GameRoom extends DurableObject<Env> {
     const remaining = state.roundEndsAt
       ? Math.max(0, state.roundEndsAt - Date.now())
       : 0;
+    const roundStart = state.roundEndsAt ? state.roundEndsAt - totalMs : Date.now();
 
     for (const player of state.players) {
+      player.streak ??= 0;
+      player.bestStreak ??= 0;
+      player.correctCount ??= 0;
+      player.wrongCount ??= 0;
+      player.fastestMs ??= null;
       player.points = 0;
-      if (player.answer !== null && player.answer === state.question.correctIndex) {
+
+      const correct =
+        player.answer !== null && player.answer === state.question.correctIndex;
+
+      if (correct) {
         const speedBonus = Math.round(50 * (remaining / totalMs));
-        player.points = 100 + Math.max(0, Math.min(50, speedBonus));
+        const basePoints = 100 + Math.max(0, Math.min(50, speedBonus));
+        player.streak += 1;
+        player.bestStreak = Math.max(player.bestStreak, player.streak);
+        const multiplier = streakMultiplier(player.streak);
+        player.points = Math.round(basePoints * multiplier);
         player.score += player.points;
+        player.correctCount += 1;
+
+        const responseMs = Math.max(0, (player.answerAt ?? Date.now()) - roundStart);
+        player.fastestMs =
+          player.fastestMs === null ? responseMs : Math.min(player.fastestMs, responseMs);
+      } else {
+        player.streak = 0;
+        if (player.answer !== null) player.wrongCount += 1;
       }
     }
 
@@ -713,6 +885,14 @@ export class GameRoom extends DurableObject<Env> {
     if (!state) return;
     const attachment = (ws.deserializeAttachment() ?? {}) as SocketAttachment;
     if (attachment.role !== 'player' || !attachment.playerId) return;
+
+    // Si el jugador sigue con otra pestaña o mando abierto, no está desconectado.
+    const stillConnected = this.ctx.getWebSockets().some((socket) => {
+      if (socket === ws || socket.readyState !== 1) return false;
+      const other = (socket.deserializeAttachment() ?? {}) as SocketAttachment;
+      return other.role === 'player' && other.playerId === attachment.playerId;
+    });
+    if (stillConnected) return;
 
     const player = state.players.find((item) => item.id === attachment.playerId);
     if (!player) return;
@@ -768,6 +948,14 @@ export class GameRoom extends DurableObject<Env> {
         connected: player.connected,
         answered: player.answer !== null,
         points: reveal ? player.points : 0,
+        isHost: Boolean(player.isHost),
+        streak: player.streak ?? 0,
+        bestStreak: player.bestStreak ?? 0,
+        correctCount: player.correctCount ?? 0,
+        wrongCount: player.wrongCount ?? 0,
+        fastestMs: player.fastestMs ?? null,
+        multiplier: streakMultiplier(player.streak ?? 0),
+        nextMultiplier: streakMultiplier((player.streak ?? 0) + 1),
       })),
       question: state.question
         ? { text: state.question.text, options: state.question.options }
@@ -783,6 +971,13 @@ export class GameRoom extends DurableObject<Env> {
         : null,
     };
 
+    if (attachment.role === 'host') {
+      const hostPlayer = state.hostPlayerId
+        ? state.players.find((player) => player.id === state.hostPlayerId)
+        : null;
+      base.hostPlayer = hostPlayer ? hostPlayerInfo(hostPlayer) : null;
+    }
+
     if (attachment.role === 'player' && attachment.playerId) {
       const me = state.players.find((player) => player.id === attachment.playerId);
       base.you = me
@@ -795,6 +990,14 @@ export class GameRoom extends DurableObject<Env> {
             points: reveal ? me.points : 0,
             correct:
               reveal && me.answer !== null && me.answer === state.question?.correctIndex,
+            isHost: Boolean(me.isHost),
+            streak: me.streak ?? 0,
+            bestStreak: me.bestStreak ?? 0,
+            correctCount: me.correctCount ?? 0,
+            wrongCount: me.wrongCount ?? 0,
+            fastestMs: me.fastestMs ?? null,
+            multiplier: streakMultiplier(me.streak ?? 0),
+            nextMultiplier: streakMultiplier((me.streak ?? 0) + 1),
           }
         : null;
     }

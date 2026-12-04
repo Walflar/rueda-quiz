@@ -812,9 +812,9 @@ a {
 
 .code-value {
   font-family: "Trebuchet MS", "Segoe UI", sans-serif;
-  font-size: clamp(40px, 5.6vw, 78px);
+  font-size: clamp(34px, 3.6vw, 58px);
   font-weight: 900;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.12em;
   color: var(--gold);
   line-height: 1;
   text-shadow: 0 0 38px rgba(255, 183, 3, 0.35);
@@ -824,8 +824,8 @@ a {
   background: white;
   padding: 12px;
   border-radius: 18px;
-  width: clamp(150px, 15vw, 210px);
-  height: clamp(150px, 15vw, 210px);
+  width: clamp(130px, 12vw, 180px);
+  height: clamp(130px, 12vw, 180px);
   display: grid;
   place-items: center;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
@@ -848,6 +848,47 @@ a {
   display: grid;
   gap: 10px;
   width: 100%;
+}
+
+/* Lista compacta de la TV: dos columnas para que quepan 7 jugadores sin scroll. */
+.lobby-players.compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 1200px) {
+  .lobby-players.compact {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.lobby-players.compact .lobby-player {
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: 12px;
+}
+
+.lobby-players.compact .lobby-player .avatar {
+  font-size: 20px;
+}
+
+.lobby-players.compact .lobby-player .name {
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby-players.compact .lobby-player .remove {
+  font-size: 15px;
+  padding: 2px 5px;
+}
+
+.lobby-players.compact .empty-slot {
+  padding: 8px 10px;
+  font-size: 11px;
+  border-radius: 12px;
 }
 
 .lobby-player {
@@ -917,6 +958,10 @@ a {
   flex-wrap: wrap;
   align-items: stretch;
   min-height: 64px;
+}
+
+.players-bar[hidden] {
+  display: none;
 }
 
 .player-chip {
@@ -1324,6 +1369,250 @@ a {
   box-shadow: 0 0 18px rgba(255, 183, 3, 0.2);
 }
 
+/* ------------------------------------------------- Anfitrión que también juega */
+
+.host-play {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 1px dashed var(--line);
+  background: rgba(255, 255, 255, 0.035);
+  flex-wrap: wrap;
+}
+
+.host-play.is-playing {
+  border-style: solid;
+  border-color: rgba(139, 92, 246, 0.45);
+  background: rgba(139, 92, 246, 0.09);
+  flex-wrap: nowrap;
+}
+
+.host-play-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.host-play-info .avatar {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.host-play-info strong {
+  display: block;
+  font-size: 13px;
+}
+
+.host-play-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.host-play-note {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.host-play > .btn {
+  flex: none;
+}
+
+.host-play-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.host-play-actions .btn {
+  padding: 8px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.host-play .remove {
+  border: 0;
+  background: transparent;
+  color: var(--red);
+  font-size: 16px;
+  padding: 2px 6px;
+  border-radius: 8px;
+}
+
+.host-play .remove:hover {
+  background: rgba(239, 71, 111, 0.15);
+}
+
+.qr-small {
+  width: 80px;
+  height: 80px;
+  padding: 6px;
+  border-radius: 12px;
+  flex: none;
+}
+
+/* ------------------------------------------------------------------- Modal */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 800;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4, 7, 22, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.modal[hidden] {
+  display: none;
+}
+
+.modal-card {
+  width: min(92vw, 440px);
+  display: grid;
+  gap: 14px;
+  padding: clamp(20px, 4vw, 30px);
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.1), rgba(13, 18, 48, 0.98));
+  box-shadow: var(--shadow);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-head h2 {
+  font-size: 22px;
+}
+
+.modal-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 20px;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+
+.modal-close:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.modal-actions .btn {
+  flex: 1;
+}
+
+/* ------------------------------------------------------ Rachas y premios */
+
+.streak-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gold);
+  background: rgba(255, 183, 3, 0.12);
+  border: 1px solid rgba(255, 183, 3, 0.35);
+}
+
+.chip-streak {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--gold);
+  background: rgba(255, 183, 3, 0.14);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.streak-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--gold);
+  background: rgba(255, 183, 3, 0.16);
+}
+
+.awards {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.awards-title {
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 800;
+}
+
+.awards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.award {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.045);
+  text-align: left;
+}
+
+.award-icon {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.award-copy strong {
+  display: block;
+  font-size: 13px;
+}
+
+.award-copy span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.awards.mine {
+  margin-top: 4px;
+}
+
 /* ---------------------------------------------------------------- Confeti */
 
 #confetti {
@@ -1458,6 +1747,20 @@ a {
 
   .settings {
     grid-template-columns: 1fr;
+  }
+
+  .host-play.is-playing {
+    flex-wrap: wrap;
+  }
+
+  .host-play-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .qr-small {
+    width: 64px;
+    height: 64px;
   }
 
   .code-value {

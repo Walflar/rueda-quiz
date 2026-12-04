@@ -2,9 +2,9 @@
 
 **En producción:** <https://rueda-quiz.walflar98.workers.dev>
 
-Concurso familiar de preguntas con ruleta, sala por QR y hasta **6 jugadores**. La televisión
+Concurso familiar de preguntas con ruleta, sala por QR y hasta **7 jugadores**. La televisión
 (o el portátil) hace de pantalla principal y cada móvil es un pulsador. Las preguntas las genera
-**Workers AI** y se validan antes de mostrarse.
+**Workers AI** y se validan antes de mostrarse. El anfitrión también puede jugar desde su móvil.
 
 > Este proyecto partió de la especificación de `ChatGPTproyectoQUIZ.pdf`. La arquitectura elegida
 > es **Cloudflare nativa** (Worker + Durable Objects + Workers AI + D1) en lugar de
@@ -13,11 +13,16 @@ Concurso familiar de preguntas con ruleta, sala por QR y hasta **6 jugadores**. 
 ## Qué incluye
 
 - **Sala con código de 6 caracteres y QR** para que los jugadores entren desde el móvil.
+- **El anfitrión también juega**: desde el lobby pulsa «Jugar también», reserva su sitio y recibe
+  un QR de mando para responder desde su móvil sin perder la pantalla de la TV.
 - **Dos ruletas**: la del anfitrión elige categoría; cada ronda se sincroniza con `serverNow`.
 - **8 categorías**: Historia, Geografía, Ciencia, Cine, Música, Deportes, Arte y Cultura general.
 - **Modo competitivo** (ranking individual) y **cooperativo** (puntuación de equipo).
 - **Dificultad** fácil / media / difícil, **5–12 rondas** y **10–30 s** por pregunta.
 - **Puntuación** por acierto (100 pts + hasta 50 de rapidez).
+- **Rachas**: los aciertos consecutivos multiplican los puntos (x2 desde 3, x3 desde 4 y x4
+  desde 5). Un fallo reinicia la racha.
+- **Premios finales**: racha de oro, el más rápido, francotirador y cero patatero.
 - **Reconexión**: si un jugador recarga o pierde la conexión, recupera su sitio y sus puntos.
 - **Preguntas con IA** validadas (4 opciones, una correcta, explicación). Cada ronda elige un
   subtema y un enfoque al azar, y un editor factual descarta preguntas falsas o ambiguas.
@@ -34,10 +39,12 @@ Concurso familiar de preguntas con ruleta, sala por QR y hasta **6 jugadores**. 
 1. El anfitrión abre la web y pulsa **Crear partida**.
 2. En la pantalla aparece el **código** y el **QR**. Los jugadores escanean el QR o entran en
    `/#/jugar/CODIGO`, eligen avatar y escriben su nombre.
-3. El anfitrión elige modo, dificultad, rondas y tiempo, y pulsa **Empezar partida**.
-4. La ruleta elige categoría. Todos responden desde el móvil antes de que acabe el tiempo.
-5. Al revelar se muestran la respuesta correcta, la explicación y los puntos.
-6. Tras la última ronda aparece el **podio** (o la puntuación del equipo).
+3. Si el anfitrión también quiere jugar, pulsa **Jugar también** y escanea el QR de mando con su
+   móvil. La televisión sigue siendo el marcador.
+4. El anfitrión elige modo, dificultad, rondas y tiempo, y pulsa **Empezar partida**.
+5. La ruleta elige categoría. Todos responden desde el móvil antes de que acabe el tiempo.
+6. Al revelar se muestran la respuesta correcta, la explicación y los puntos.
+7. Tras la última ronda aparecen el **podio**, los **premios** (o la puntuación del equipo).
 
 ## Desarrollo local
 
@@ -67,8 +74,9 @@ npm run test:smoke   # prueba completa contra el servidor en marcha
 npm run test:variety # mide variedad y repeticiones del motor de preguntas
 ```
 
-`test:smoke` crea una sala, mete 6 jugadores, rechaza al séptimo, juega dos rondas, comprueba
-que la solución no se filtra antes de tiempo, la puntuación, la reconexión y la clasificación.
+`test:smoke` crea una sala, mete al anfitrión como jugador y a 6 invitados, rechaza al octavo,
+juega dos rondas, comprueba que la solución no se filtra antes de tiempo, la puntuación, la
+reconexión y la clasificación.
 
 `test:variety` juega varias partidas y muestra las preguntas generadas, los milisegundos de cada
 ronda y cuántas se repiten. Acepta `BASE_URL` para apuntar a producción:
@@ -134,7 +142,7 @@ public/
   app.js          Router por hash (#/, #/sala/CODE, #/jugar/CODE)
   styles.css      Diseño completo
   views/          landing.js, host.js, player.js
-  lib/            ws.js, api.js, store.js, qr.js, wheel.js, sound.js, confetti.js, dom.js
+  lib/            ws.js, api.js, store.js, qr.js, wheel.js, sound.js, confetti.js, awards.js, dom.js
   vendor/         qrcode-generator (QR en el navegador)
 tests/
   smoke.mjs       Prueba de humo del flujo completo
@@ -150,6 +158,10 @@ tests/
 - El host puede expulsar jugadores y volver al lobby; eso reinicia los marcadores.
 - El enlace de la televisión incluye el token del anfitrión (`?t=...`). No lo compartas fuera de
   casa: quien lo tenga puede controlar la partida.
+- El QR de mando del anfitrión (`?p=...`) es personal: permite responder en su nombre. Muéstralo
+  solo en su móvil.
+- La puntuación con racha se aplica sobre la base de 100 pts + rapidez, así que una racha larga
+  puede valer hasta 600 pts por pregunta.
 - La pregunta se empieza a generar en cuanto gira la ruleta. Normalmente está lista al terminar;
   si el modelo tarda más, se muestra la fase «Preparando pregunta…».
 - Si Workers AI o D1 fallan, la partida sigue con el banco semilla y la antirrepetición de la
