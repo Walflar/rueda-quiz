@@ -8,9 +8,10 @@ import type {
   RoomState,
 } from './types';
 import { CATEGORIES } from './categories';
-import { generateQuestion, isReused, normalize } from './ai';
+import { generateQuestion, isReused, normalize, questionFingerprint, fingerprintText } from './ai';
 import type { UsedQuestion } from './ai';
 import { SEED_QUESTIONS } from './seed';
+import { randomOf } from './topics';
 
 const MAX_PLAYERS = 7;
 const AVATARS = ['🦊', '🐼', '🐸', '🦁', '🐙', '🦄', '🐯', '🐨', '🐵', '🦉', '🐳', '🐝'];
@@ -18,6 +19,10 @@ const VALID_ROUNDS = [2, 5, 8, 10, 12];
 const VALID_SECONDS = [10, 15, 20, 30];
 const SPIN_MS = 4800;
 const VALID_DIFFICULTIES: Difficulty[] = ['facil', 'media', 'dificil'];
+/** Cuántas preguntas se dejan pregeneradas para las próximas rondas. */
+const POOL_TARGET = 4;
+/** Cuántas preguntas del historial global se tienen en cuenta al deduplicar. */
+const HISTORY_LIMIT = 2000;
 
 interface SocketAttachment {
   role: 'host' | 'player';
@@ -94,6 +99,8 @@ export class GameRoom extends DurableObject<Env> {
   private state: RoomState | null = null;
   private historyReady = false;
   private questionPromise: Promise<Question> | null = null;
+  private poolPromise: Promise<void> | null = null;
+  private poolGeneration = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -152,6 +159,7 @@ export class GameRoom extends DurableObject<Env> {
       question: null,
       usedQuestions: [],
       usedAnswers: [],
+      questionPool: [],
       teamScore: 0,
     };
 
@@ -518,6 +526,8 @@ export class GameRoom extends DurableObject<Env> {
     state.teamScore = 0;
     state.usedQuestions = [];
     state.usedAnswers = [];
+    state.questionPool = [];
+    this.poolGeneration += 1;
     for (const player of state.players) {
       player.score = 0;
       player.points = 0;
@@ -531,6 +541,7 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     await this.startRound();
+    this.ctx.waitUntil(this.fillPool(this.poolGeneration));
   }
 
   private async onAnswer(
@@ -600,6 +611,8 @@ export class GameRoom extends DurableObject<Env> {
     state.teamScore = 0;
     state.usedQuestions = [];
     state.usedAnswers = [];
+    state.questionPool = [];
+    this.poolGeneration += 1;
     this.questionPromise = null;
     for (const player of state.players) {
       player.score = 0;
@@ -694,6 +707,7 @@ export class GameRoom extends DurableObject<Env> {
 
     // Genera la pregunta en paralelo al giro de la ruleta.
     this.questionPromise = this.pickQuestion();
+    this.ctx.waitUntil(this.fillPool(this.poolGeneration));
   }
 
   /**
@@ -709,16 +723,22 @@ export class GameRoom extends DurableObject<Env> {
         answer TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL,
         difficulty TEXT NOT NULL,
+        fingerprint TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'ai',
         created_at INTEGER NOT NULL
       )`,
     ).run();
-    // Bases creadas con la versión anterior, sin columna answer.
-    try {
-      await this.env.DB.prepare(
-        "ALTER TABLE asked_questions ADD COLUMN answer TEXT NOT NULL DEFAULT ''",
-      ).run();
-    } catch {
-      // La columna ya existe.
+    // Bases creadas con versiones anteriores: añadimos las columnas nuevas.
+    for (const statement of [
+      "ALTER TABLE asked_questions ADD COLUMN answer TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE asked_questions ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE asked_questions ADD COLUMN source TEXT NOT NULL DEFAULT 'ai'",
+    ]) {
+      try {
+        await this.env.DB.prepare(statement).run();
+      } catch {
+        // La columna ya existe.
+      }
     }
     this.historyReady = true;
   }
@@ -728,28 +748,72 @@ export class GameRoom extends DurableObject<Env> {
     try {
       await this.ensureHistory();
       const rows = await this.env.DB.prepare(
-        'SELECT text, answer FROM asked_questions ORDER BY id DESC LIMIT 500',
-      ).all<{ text: string; answer: string }>();
-      return (rows.results ?? []).map((row) => ({ text: row.text, answer: row.answer }));
+        `SELECT text, answer, fingerprint FROM asked_questions
+         ORDER BY id DESC LIMIT ${HISTORY_LIMIT}`,
+      ).all<{ text: string; answer: string; fingerprint: string }>();
+      return (rows.results ?? []).map((row) => ({
+        text: row.text,
+        answer: row.answer,
+        fingerprint: row.fingerprint || undefined,
+      }));
     } catch (error) {
       console.warn('Historial D1 no disponible:', error);
       return [];
     }
   }
 
-  private async rememberQuestion(question: Question): Promise<void> {
+  /** Memoria combinada: historial global de D1 + preguntas de esta partida. */
+  private async buildUsedList(): Promise<UsedQuestion[]> {
+    const state = this.state!;
+    state.usedAnswers ??= [];
+    const merged = new Map<string, UsedQuestion>();
+
+    for (const item of await this.globalHistory()) {
+      merged.set(normalize(item.text), item);
+    }
+    state.usedQuestions.forEach((text, index) => {
+      const answer = state.usedAnswers[index] ?? '';
+      merged.set(normalize(text), {
+        text,
+        answer,
+        fingerprint: fingerprintText(text, answer),
+      });
+    });
+
+    return [...merged.values()];
+  }
+
+  private recordUsed(question: Question): void {
+    const state = this.state!;
+    state.usedQuestions.push(question.text);
+    state.usedAnswers.push(question.options[question.correctIndex] ?? '');
+    if (state.usedQuestions.length > 120) {
+      const excess = state.usedQuestions.length - 120;
+      state.usedQuestions.splice(0, excess);
+      state.usedAnswers.splice(0, excess);
+    }
+  }
+
+  private async rememberQuestion(
+    question: Question,
+    source: 'ai' | 'seed' | 'pool',
+    fingerprint: string,
+  ): Promise<void> {
     if (!this.env.DB) return;
     try {
       await this.ensureHistory();
       await this.env.DB.prepare(
-        `INSERT INTO asked_questions (text, answer, category, difficulty, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO asked_questions
+           (text, answer, category, difficulty, fingerprint, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           question.text,
           question.options[question.correctIndex] ?? '',
           question.category,
           question.difficulty,
+          fingerprint,
+          source,
           Date.now(),
         )
         .run();
@@ -766,29 +830,80 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Saca del colchón una pregunta de la categoría actual. Si ya está usada
+   * (por una carrera con otra generación), se descarta.
+   */
+  private async takePooledQuestion(category: string): Promise<Question | null> {
+    const state = this.state!;
+    state.questionPool ??= [];
+    const index = state.questionPool.findIndex((item) => item.category === category);
+    if (index === -1) return null;
+
+    const [candidate] = state.questionPool.splice(index, 1);
+    const used = await this.buildUsedList();
+    await this.save();
+    if (!candidate || isReused(candidate, used)) return null;
+    return candidate;
+  }
+
+  /**
+   * Elige una pregunta del banco de emergencia. Si la categoría se ha agotado,
+   * usa la que hace más tiempo que no sale para no repetir la última.
+   */
+  private pickSeedQuestion(category: string, used: UsedQuestion[]): Question {
+    const state = this.state!;
+    const categorySeeds = SEED_QUESTIONS.filter((item) => item.category === category);
+    const fresh = categorySeeds.filter((item) => !isReused(item, used));
+
+    if (fresh.length) {
+      return {
+        ...fresh[Math.floor(Math.random() * fresh.length)]!,
+        difficulty: state.difficulty,
+      };
+    }
+
+    // El historial llega de D1 de más reciente a más antiguo, así que un
+    // índice mayor significa que la pregunta se usó hace más tiempo.
+    const lastUsed = new Map<string, number>();
+    used.forEach((item, index) => lastUsed.set(normalize(item.text), index));
+    const ordered = [...categorySeeds].sort(
+      (a, b) =>
+        (lastUsed.get(normalize(b.text)) ?? Number.MAX_SAFE_INTEGER) -
+        (lastUsed.get(normalize(a.text)) ?? Number.MAX_SAFE_INTEGER),
+    );
+    const base = ordered[0] ?? SEED_QUESTIONS[0]!;
+    console.warn('Banco de emergencia agotado en la categoría:', category, '-', base.text);
+    return { ...base, difficulty: state.difficulty };
+  }
+
   private async pickQuestion(): Promise<Question> {
     const state = this.state!;
     const category = state.category ?? CATEGORIES[0]!.name;
     state.usedAnswers ??= [];
+    state.questionPool ??= [];
 
-    // Memoria global (D1) + memoria de la partida, sin preguntas duplicadas.
-    const merged = new Map<string, UsedQuestion>();
-    for (const item of await this.globalHistory()) {
-      merged.set(normalize(item.text), item);
+    // 1. Si hay una pregunta pregenerada para esta categoría, se usa.
+    const pooled = await this.takePooledQuestion(category);
+    if (pooled) {
+      this.recordUsed(pooled);
+      await this.rememberQuestion(pooled, 'pool', questionFingerprint(pooled));
+      this.ctx.waitUntil(this.fillPool(this.poolGeneration));
+      return pooled;
     }
-    state.usedQuestions.forEach((text, index) => {
-      merged.set(normalize(text), { text, answer: state.usedAnswers[index] ?? '' });
-    });
-    const used = [...merged.values()];
+
+    const used = await this.buildUsedList();
 
     // El banco de emergencia también contiene preguntas archiconocidas: la IA
     // no debe generarlas, para que las partidas se sientan nuevas.
     const canonical = SEED_QUESTIONS.filter((item) => item.category === category).map((item) => ({
       text: item.text,
       answer: item.options[item.correctIndex] ?? '',
+      fingerprint: questionFingerprint(item),
     }));
 
     let question: Question | null = null;
+    let source: 'ai' | 'seed' = 'ai';
     try {
       question = await generateQuestion(this.env, category, state.difficulty, [
         ...used,
@@ -799,24 +914,95 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     if (!question) {
-      const categorySeeds = SEED_QUESTIONS.filter((item) => item.category === category);
-      const fresh = categorySeeds.filter((item) => !isReused(item, used));
-      const pool = fresh.length ? fresh : categorySeeds;
-      const base = pool[Math.floor(Math.random() * pool.length)] ?? SEED_QUESTIONS[0]!;
-      question = { ...base, difficulty: state.difficulty };
-      console.warn('Usando pregunta de emergencia:', question.text);
+      source = 'seed';
+      question = this.pickSeedQuestion(category, used);
+      console.warn('Usando pregunta de emergencia:', category, '-', question.text);
     }
 
-    state.usedQuestions.push(question.text);
-    state.usedAnswers.push(question.options[question.correctIndex] ?? '');
-    if (state.usedQuestions.length > 120) {
-      const excess = state.usedQuestions.length - 120;
-      state.usedQuestions.splice(0, excess);
-      state.usedAnswers.splice(0, excess);
+    // Seguridad final: si la IA devolvió algo que ya está en el historial,
+    // se sustituye por una semilla fresca. El banco de emergencia ya eligió
+    // lo mejor posible, así que no se vuelve a comprobar.
+    if (source === 'ai' && isReused(question, used)) {
+      source = 'seed';
+      question = this.pickSeedQuestion(category, used);
+      console.warn('Pregunta repetida descartada; usando banco de emergencia:', question.text);
     }
-    await this.rememberQuestion(question);
 
+    this.recordUsed(question);
+    await this.rememberQuestion(question, source, questionFingerprint(question));
     return question;
+  }
+
+  /**
+   * Rellena el colchón de preguntas en segundo plano. No bloquea la partida:
+   * si la IA falla, se deja de rellenar y la ronda seguirá usando el banco de
+   * emergencia.
+   */
+  private async fillPool(generation: number): Promise<void> {
+    if (this.poolPromise) return this.poolPromise;
+    const state = this.state;
+    if (!state || state.phase === 'lobby' || state.phase === 'finished' || !this.env.AI) {
+      return;
+    }
+    state.questionPool ??= [];
+
+    const run = (async () => {
+      try {
+        // El historial se lee una sola vez; el colchón de esta sala se añade
+        // encima en cada vuelta.
+        const baseUsed = await this.buildUsedList();
+        let guard = 0;
+        while (
+          generation === this.poolGeneration &&
+          state.questionPool!.length < POOL_TARGET &&
+          guard < POOL_TARGET * 2
+        ) {
+          guard += 1;
+          const missing = CATEGORIES.filter(
+            (category) => !state.questionPool!.some((item) => item.category === category.name),
+          );
+          const category = missing.length ? randomOf(missing).name : randomOf(CATEGORIES).name;
+
+          const poolUsed: UsedQuestion[] = state.questionPool!.map((item) => ({
+            text: item.text,
+            answer: item.options[item.correctIndex] ?? '',
+            fingerprint: questionFingerprint(item),
+          }));
+          const withPool = [...baseUsed, ...poolUsed];
+          const canonical = SEED_QUESTIONS.filter((item) => item.category === category).map(
+            (item) => ({
+              text: item.text,
+              answer: item.options[item.correctIndex] ?? '',
+              fingerprint: questionFingerprint(item),
+            }),
+          );
+
+          let question: Question | null = null;
+          try {
+            question = await generateQuestion(this.env, category, state.difficulty, [
+              ...withPool,
+              ...canonical,
+            ]);
+          } catch (error) {
+            console.warn('No se pudo pregenerar una pregunta:', error);
+          }
+
+          if (!question) break;
+          if (generation !== this.poolGeneration) break;
+          if (isReused(question, withPool)) continue;
+
+          state.questionPool!.push(question);
+          await this.save();
+        }
+      } catch (error) {
+        console.warn('No se pudo rellenar el colchón de preguntas:', error);
+      }
+    })();
+
+    this.poolPromise = run.finally(() => {
+      this.poolPromise = null;
+    });
+    return this.poolPromise;
   }
 
   private async finalizeRound(): Promise<void> {

@@ -1,4 +1,5 @@
 import type { Question } from './types';
+import { EXTRA_SEED_QUESTIONS } from './seed-extra';
 
 /**
  * Banco de emergencia.
@@ -6,8 +7,11 @@ import type { Question } from './types';
  * El motor principal es la IA (Workers AI). Estas preguntas solo se usan si la
  * generación falla (por ejemplo, en desarrollo local sin conexión a Workers AI)
  * para que la partida nunca se quede bloqueada. Están revisadas y son factuales.
+ *
+ * Las preguntas de `seed-extra.ts` amplían el banco para que el respaldo no se
+ * agote en dos o tres partidas seguidas.
  */
-export const SEED_QUESTIONS: Question[] = [
+const CORE_SEED_QUESTIONS: Question[] = [
   // Historia
   {
     category: 'Historia',
@@ -216,3 +220,5 @@ export const SEED_QUESTIONS: Question[] = [
     explanation: 'La moneda oficial de Japón es el yen.',
   },
 ];
+
+export const SEED_QUESTIONS: Question[] = [...CORE_SEED_QUESTIONS, ...EXTRA_SEED_QUESTIONS];

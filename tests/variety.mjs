@@ -1,12 +1,29 @@
 /**
  * Mide la variedad del motor de preguntas.
  *
+ * Juega varias partidas y comprueba que ninguna pregunta repite un hecho ya
+ * visto (mismo enunciado, misma huella o misma respuesta con el mismo sujeto).
+ *
  * Uso: node tests/variety.mjs [numeroDePartidas]
  * Requiere el Worker en BASE_URL (por defecto http://127.0.0.1:8788).
+ *
+ * Variables opcionales:
+ *   ALLOW_REPEATS=0   número de repeticiones toleradas antes de fallar.
  */
+
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadTs } from './load-ts.mjs';
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:8788';
 const TOTAL = Number(process.argv[2] || 8);
+const ALLOW_REPEATS = Number(process.env.ALLOW_REPEATS || 0);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+const { isReused, normalize } = await loadTs(
+  `export { isReused, normalize } from './src/ai';`,
+  root,
+);
 
 function wsUrl(code, role, token) {
   const url = new URL(BASE);
@@ -76,15 +93,6 @@ function makeClient(url) {
   };
 }
 
-function normalize(text) {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
 async function playOne(index) {
   const started = Date.now();
   const created = await fetch(`${BASE}/api/games`, { method: 'POST' }).then((response) =>
@@ -108,14 +116,33 @@ async function playOne(index) {
   });
 
   const state = (await host.state((s) => s.phase === 'question', 'pregunta')).state;
+  const options = state.question.options;
+
+  // Responde para llegar al revelado y conocer la respuesta correcta.
+  player.send({ type: 'answer', choice: 0 });
+  const reveal = (await host.state((s) => s.phase === 'reveal', 'revelado')).state;
+
   host.close();
   player.close();
 
   return {
     category: state.category,
     text: state.question.text,
-    options: state.question.options,
+    options,
+    correctIndex: reveal.correctIndex,
+    answer: options[reveal.correctIndex],
     ms: Date.now() - started,
+  };
+}
+
+function asQuestion(item) {
+  return {
+    text: item.text,
+    options: item.options,
+    correctIndex: item.correctIndex,
+    explanation: 'Explicación de prueba.',
+    category: item.category,
+    difficulty: 'media',
   };
 }
 
@@ -132,18 +159,36 @@ async function main() {
   }
 
   const seen = new Map();
-  let duplicates = 0;
+  const used = [];
+  let exact = 0;
+  let sameFact = 0;
+
   for (const item of results) {
     const key = normalize(item.text);
     if (seen.has(key)) {
-      duplicates += 1;
-      console.log(`\nREPETIDA: "${item.text}" (ya salió como "${seen.get(key)}")`);
+      exact += 1;
+      console.log(`\nREPETIDA (mismo texto): "${item.text}" (ya salió como "${seen.get(key)}")`);
     } else {
       seen.set(key, item.text);
     }
+
+    if (used.length && isReused(asQuestion(item), used)) {
+      sameFact += 1;
+      console.log(`\nREPETIDA (mismo hecho): [${item.category}] "${item.text}"`);
+    }
+    used.push({ text: item.text, answer: item.answer });
   }
 
-  console.log(`\nPreguntas: ${results.length} · distintas: ${seen.size} · repetidas: ${duplicates}`);
+  const duplicates = Math.max(exact, sameFact);
+  console.log(
+    `\nPreguntas: ${results.length} · distintas: ${seen.size} · mismo texto: ${exact} · mismo hecho: ${sameFact}`,
+  );
+
+  if (duplicates > ALLOW_REPEATS) {
+    console.error(`❌ Hay ${duplicates} repeticiones (toleradas: ${ALLOW_REPEATS})`);
+    process.exit(1);
+  }
+  console.log('🎉 Sin repeticiones');
 }
 
 main().catch((error) => {

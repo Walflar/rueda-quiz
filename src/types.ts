@@ -61,6 +61,8 @@ export interface RoomState {
   usedQuestions: string[];
   /** Respuesta correcta de cada pregunta de usedQuestions (mismo índice). */
   usedAnswers: string[];
+  /** Preguntas pregeneradas para las próximas rondas. */
+  questionPool?: Question[];
   teamScore: number;
 }
 

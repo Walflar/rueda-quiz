@@ -11,6 +11,8 @@
     "check": "tsc --noEmit",
     "dry": "wrangler deploy --dry-run --outdir dist",
     "test:smoke": "node tests/smoke.mjs",
+    "test:unit": "node tests/unit.mjs",
+    "test:replay": "node tests/replay.mjs",
     "test:variety": "node tests/variety.mjs"
   },
   "devDependencies": {

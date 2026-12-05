@@ -40,11 +40,75 @@ const STOPWORDS = new Set([
   'su',
   'the',
   'of',
+  'quien',
+  'quienes',
+  'cual',
+  'cuales',
+  'donde',
+  'cuando',
+  'como',
+  'cuanto',
+  'cuanta',
+  'cuantos',
+  'cuantas',
+]);
+
+/**
+ * Palabras que no identifican el hecho en sí: verbos genéricos, tipos de obra,
+ * nombres de categorías... Se usan para comparar el "sujeto" de dos preguntas
+ * y no bloquear dos hechos distintos que comparten la misma respuesta.
+ */
+const GENERIC_TOKENS = new Set([
+  'fue', 'fueron', 'era', 'eran', 'esta', 'estan', 'tiene', 'tienen',
+  'tenia', 'tenian', 'hay', 'habia', 'hace', 'hacen', 'hizo', 'puede',
+  'pueden', 'debe', 'deben', 'llama', 'llaman', 'llamado', 'llamada',
+  'conocido', 'conocida', 'significa', 'quiere', 'decir',
+  'dirigio', 'dirigieron', 'pinto', 'pintaron', 'escribio', 'escribieron',
+  'compuso', 'compusieron', 'creo', 'crearon', 'invento', 'inventaron',
+  'descubrio', 'descubrieron', 'fundo', 'fundaron', 'construyo',
+  'construyeron', 'interpreto', 'interpretaron', 'protagonizo',
+  'protagonizaron', 'gano', 'ganaron', 'canto', 'cantaron', 'juega',
+  'juegan', 'practica', 'practican', 'usa', 'usan', 'utiliza', 'utilizan',
+  'mide', 'midio', 'pesa', 'llego', 'llegaron', 'nacio', 'nacieron',
+  'murio', 'murieron', 'reino', 'reinaron', 'comenzo', 'termino', 'acabo',
+  'empezo', 'ocurrio', 'sucedio', 'famoso', 'famosa', 'principal',
+  'principales', 'mayor', 'mayores', 'menor', 'menores', 'mejor', 'mejores',
+  'peor', 'peores', 'gran', 'grande', 'grandes', 'pequeno', 'pequena',
+  'pequenos', 'pequenas', 'nuevo', 'nueva', 'antiguo', 'antigua', 'primer',
+  'primera', 'primeros', 'primeras', 'ultimo', 'ultima', 'ultimos',
+  'ultimas', 'mismo', 'misma', 'otro', 'otra', 'otros', 'otras', 'todo',
+  'toda', 'todos', 'todas', 'cada', 'algun', 'alguna', 'algunos', 'algunas',
+  'ningun', 'ninguna', 'ningunos', 'ningunas',
+  'pregunta', 'respuesta', 'opcion', 'opciones', 'nombre', 'ano', 'anos',
+  'siglo', 'siglos', 'fecha', 'lugar', 'pais', 'paises', 'ciudad', 'ciudades',
+  'capital', 'capitales', 'rio', 'rios', 'lago', 'lagos', 'mar', 'mares',
+  'oceano', 'oceanos', 'montana', 'montanas', 'volcan', 'volcanes',
+  'desierto', 'desiertos', 'isla', 'islas', 'planeta', 'planetas', 'animal',
+  'animales', 'planta', 'plantas', 'persona', 'personas', 'personaje',
+  'personajes', 'actor', 'actores', 'actriz', 'actrices', 'director',
+  'directores', 'pelicula', 'peliculas', 'obra', 'obras', 'cancion',
+  'canciones', 'album', 'albumes', 'libro', 'libros', 'grupo', 'grupos',
+  'cantante', 'cantantes', 'compositor', 'compositores', 'instrumento',
+  'instrumentos', 'deporte', 'deportes', 'equipo', 'equipos', 'jugador',
+  'jugadores', 'juego', 'juegos', 'competicion', 'competiciones', 'premio',
+  'premios', 'museo', 'museos', 'artista', 'artistas', 'pintor', 'pintores',
+  'escultor', 'escultores', 'arquitecto', 'arquitectos', 'estilo', 'estilos',
+  'movimiento', 'movimientos', 'elemento', 'elementos', 'simbolo', 'simbolos',
+  'metal', 'metales', 'gas', 'gases', 'liquido', 'solidos', 'organo',
+  'organos', 'hueso', 'huesos', 'celula', 'celulas', 'molecula', 'moleculas',
+  'energia', 'fuerza', 'fenomeno', 'fenomenos', 'invento', 'inventos',
+  'moneda', 'monedas', 'idioma', 'idiomas', 'bandera', 'banderas', 'color',
+  'colores', 'comida', 'bebida', 'tradicion', 'tradiciones', 'fiesta',
+  'fiestas', 'transporte', 'transportes', 'medio', 'medios', 'empresa',
+  'empresas', 'estudio', 'estudios', 'productora', 'productoras', 'serie',
+  'series', 'videojuego', 'videojuegos', 'anime', 'manga',
 ]);
 
 export interface UsedQuestion {
   text: string;
   answer?: string;
+  /** Huella estable del hecho (respuesta + sujeto) para el historial D1. */
+  fingerprint?: string;
 }
 
 export function normalize(text: string): string {
@@ -56,12 +120,53 @@ export function normalize(text: string): string {
     .trim();
 }
 
+/**
+ * Alias de títulos y obras que el modelo alterna con facilidad. Se aplican
+ * solo al comparar preguntas, no a nombres de jugadores ni a otros textos.
+ */
+const TEXT_ALIASES: Array<[RegExp, string]> = [
+  [/\bla gioconda\b/gi, 'la mona lisa'],
+  [/\bgioconda\b/gi, 'mona lisa'],
+  [/\bla guerra de las galaxias\b/gi, 'star wars'],
+];
+
+function factText(text: string): string {
+  let value = text;
+  for (const [pattern, replacement] of TEXT_ALIASES) {
+    value = value.replace(pattern, replacement);
+  }
+  return normalize(value);
+}
+
 function tokens(text: string): Set<string> {
   return new Set(
-    normalize(text)
+    factText(text)
       .split(' ')
       .filter((word) => word.length > 2 && !STOPWORDS.has(word)),
   );
+}
+
+function subjectTokens(text: string): Set<string> {
+  return new Set(
+    factText(text)
+      .split(' ')
+      .filter(
+        (word) =>
+          word.length > 2 &&
+          !STOPWORDS.has(word) &&
+          !GENERIC_TOKENS.has(word),
+      ),
+  );
+}
+
+function sharedSubjectTokens(a: string, b: string): number {
+  const left = subjectTokens(a);
+  const right = subjectTokens(b);
+  let shared = 0;
+  for (const word of left) {
+    if (right.has(word)) shared += 1;
+  }
+  return shared;
 }
 
 /** Parecido entre dos enunciados (Jaccard sobre palabras significativas). */
@@ -77,28 +182,52 @@ function similarity(a: string, b: string): number {
   return shared / (left.size + right.size - shared);
 }
 
-/**
- * Clave de una respuesta correcta. Las respuestas muy cortas o puramente
- * numéricas ("6", "11") se ignoran para no bloquear preguntas legítimas.
- */
 function answerKey(answer: string): string | null {
   const key = normalize(answer);
-  if (key.length < 4) return null;
-  return key;
+  return key || null;
 }
 
-/** ¿La pregunta repite un hecho ya usado (mismo enunciado o misma respuesta)? */
+/** Huella del hecho: respuesta normalizada + palabras clave del enunciado. */
+export function fingerprintText(text: string, answer: string): string {
+  const key = answerKey(answer) ?? '';
+  const subject = [...subjectTokens(text)].sort().join('-');
+  return `${key}|${subject}`;
+}
+
+export function questionFingerprint(question: Question): string {
+  return fingerprintText(question.text, question.options[question.correctIndex] ?? '');
+}
+
+/**
+ * ¿La pregunta repite un hecho ya usado?
+ *
+ * - Mismo enunciado o huella → repetida.
+ * - Enunciado muy parecido → repetida.
+ * - Misma respuesta: solo se considera repetición si el sujeto del hecho
+ *   también coincide. Así se permiten preguntas distintas que comparten
+ *   respuesta (por ejemplo, dos películas dirigidas por la misma persona).
+ */
 export function isReused(question: Question, used: UsedQuestion[]): boolean {
-  const text = normalize(question.text);
+  const text = factText(question.text);
   const answer = answerKey(question.options[question.correctIndex] ?? '');
+  const fingerprint = questionFingerprint(question);
 
   return used.some((item) => {
-    if (normalize(item.text) === text) return true;
+    if (factText(item.text) === text) return true;
+    if (item.fingerprint && item.fingerprint === fingerprint) return true;
+
+    const sim = similarity(item.text, question.text);
+    if (sim >= 0.7) return true;
 
     const previousAnswer = answerKey(item.answer ?? '');
-    if (answer && previousAnswer && answer === previousAnswer) return true;
+    if (!answer || !previousAnswer || answer !== previousAnswer) return false;
 
-    return similarity(item.text, question.text) >= 0.82;
+    const shared = sharedSubjectTokens(item.text, question.text);
+    if (shared >= 2) return true;
+    if (sim >= 0.45) return true;
+    // Respuestas muy cortas o numéricas: basta con compartir el sujeto.
+    if (answer.length <= 3 && (shared >= 1 || sim >= 0.35)) return true;
+    return false;
   });
 }
 
@@ -279,12 +408,20 @@ function buildPrompt(
   const form = pickForm(used);
 
   const recent = used
-    .slice(-18)
+    .slice(-40)
     .map((item, index) => {
       const answer = item.answer ? ` → ${item.answer}` : '';
       return `${index + 1}. ${item.text}${answer}`;
     })
     .join('\n');
+
+  const recentAnswers = [
+    ...new Set(
+      used
+        .map((item) => item.answer?.trim())
+        .filter((answer): answer is string => Boolean(answer)),
+    ),
+  ].slice(-30);
 
   const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const retry =
@@ -316,10 +453,11 @@ Reglas obligatorias:
 - La explicación debe aclarar por qué es correcta (1 o 2 frases).
 - No uses "todas las anteriores" ni "ninguna de las anteriores".
 - No preguntes por el orden de una lista, por creencias populares ni por detalles secundarios.
-- No repitas ninguna de estas preguntas ni ninguno de sus hechos o respuestas correctas:
+- No repitas ninguna de estas preguntas ni el mismo hecho:
 ${recent || '(ninguna)'}
+- Respuestas correctas ya usadas (si reutilizas una, el hecho debe ser claramente distinto):
+${recentAnswers.length ? recentAnswers.join(', ') : '(ninguna)'}
 - Elige otro hecho conocido, no una variante rara del mismo hecho.
-- La respuesta correcta no puede coincidir con las respuestas ya usadas.
 ${retry}
 Semilla creativa: ${nonce}
 
@@ -338,7 +476,7 @@ export async function generateQuestion(
   difficulty: Difficulty,
   used: UsedQuestion[],
 ): Promise<Question | null> {
-  const attempts = 4;
+  const attempts = 6;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {

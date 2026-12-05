@@ -27,10 +27,13 @@ Concurso familiar de preguntas con ruleta, sala por QR y hasta **7 jugadores**. 
 - **Preguntas con IA** validadas (4 opciones, una correcta, explicación). Cada ronda elige un
   subtema y un enfoque al azar, y un editor factual descarta preguntas falsas o ambiguas.
 - **Antirrepetición global con D1**: las preguntas usadas se guardan y no vuelven a aparecer en
-  partidas posteriores (memoria de las últimas 500).
+  partidas posteriores (memoria de las últimas 2000, con huella del hecho y origen).
 - **La pregunta se genera mientras la ruleta gira**, así que suele estar lista al terminar.
-- **Respaldo de emergencia**: si Workers AI no está disponible, se usa un banco semilla de 24
-  preguntas para que la partida nunca se quede colgada.
+- **Colchón de preguntas**: en segundo plano se dejan preparadas hasta 4 preguntas para las
+  próximas rondas, sin bloquear la partida.
+- **Respaldo de emergencia**: si Workers AI no está disponible, se usa un banco semilla con 128
+  preguntas (16 por categoría) para que la partida nunca se quede colgada. Cuando una categoría
+  se agota, se reutiliza la pregunta que hace más tiempo que no sale y se registra en el log.
 - **Interfaz de concurso**: azul marino/morado/dorado, animaciones, sonidos, confeti y podio.
 - **Responsive**: pantalla de TV para el anfitrión y vista vertical para el jugador.
 
@@ -70,7 +73,9 @@ Comprobaciones:
 ```bash
 npm run check        # TypeScript
 npm run dry          # bundle de producción sin desplegar
+npm run test:unit    # banco de preguntas y detector de repeticiones (sin servidor)
 npm run test:smoke   # prueba completa contra el servidor en marcha
+npm run test:replay  # varias partidas seguidas y reinicio, sin repetir preguntas
 npm run test:variety # mide variedad y repeticiones del motor de preguntas
 ```
 
@@ -78,8 +83,16 @@ npm run test:variety # mide variedad y repeticiones del motor de preguntas
 juega dos rondas, comprueba que la solución no se filtra antes de tiempo, la puntuación, la
 reconexión y la clasificación.
 
+`test:replay` juega varias partidas en la misma sala (por defecto 3 partidas de 2 rondas),
+reinicia entre ellas y comprueba que ninguna pregunta repite un hecho ya visto. Se puede ajustar:
+
+```bash
+$env:GAMES="4"; $env:ROUNDS="8"; npm run test:replay
+```
+
 `test:variety` juega varias partidas y muestra las preguntas generadas, los milisegundos de cada
-ronda y cuántas se repiten. Acepta `BASE_URL` para apuntar a producción:
+ronda y cuántas repiten texto o hecho. Falla si encuentra repeticiones. Acepta `BASE_URL` para
+apuntar a producción:
 
 ```bash
 $env:BASE_URL="https://rueda-quiz.walflar98.workers.dev"; npm run test:variety -- 8
@@ -100,9 +113,10 @@ El primer despliegue crea la migración del Durable Object (`v1`, SQLite). La we
 ### Historial global con D1
 
 La base `rueda-quiz` ya está creada y vinculada como `DB` en `wrangler.jsonc`. La tabla
-`asked_questions` se crea sola en la primera pregunta y guarda el enunciado y la respuesta
-correcta. Cada partida consulta las últimas 500 preguntas y el generador las evita, incluidas
-las de otras personas.
+`asked_questions` se crea sola en la primera pregunta y guarda el enunciado, la respuesta
+correcta, la categoría, la dificultad, la huella del hecho (`fingerprint`) y el origen
+(`ai`, `seed` o `pool`). Cada partida consulta las últimas 2000 preguntas y el generador las
+evita, incluidas las de otras personas.
 
 Si necesitas recrearla en otra cuenta:
 
@@ -112,10 +126,16 @@ npx wrangler d1 create rueda-quiz
 npm run deploy
 ```
 
-Para consultar cuántas preguntas hay guardadas:
+Para consultar cuántas preguntas hay guardadas y su origen:
 
 ```bash
-npx wrangler d1 execute rueda-quiz --remote --command "SELECT COUNT(*) FROM asked_questions"
+npx wrangler d1 execute rueda-quiz --remote --command "SELECT COUNT(*) AS total, SUM(CASE WHEN source='ai' THEN 1 ELSE 0 END) AS ai, SUM(CASE WHEN source='seed' THEN 1 ELSE 0 END) AS seed, SUM(CASE WHEN source='pool' THEN 1 ELSE 0 END) AS pool FROM asked_questions"
+```
+
+Para detectar hechos repetidos en el historial:
+
+```bash
+npx wrangler d1 execute rueda-quiz --remote --command "SELECT fingerprint, COUNT(*) AS n FROM asked_questions GROUP BY fingerprint HAVING n > 1 ORDER BY n DESC"
 ```
 
 ## Bindings
@@ -132,9 +152,10 @@ npx wrangler d1 execute rueda-quiz --remote --command "SELECT COUNT(*) FROM aske
 src/
   index.ts        Worker: /api/games, /api/games/:code, /api/health
   room.ts         Durable Object GameRoom: fases, WebSocket, timers, puntuación
-  ai.ts           Prompt, verificación factual y validación de preguntas
+  ai.ts           Prompt, verificación factual, validación y detector de repeticiones
   topics.ts       Subcategorías, enfoques y guía temática por categoría
-  seed.ts         24 preguntas de respaldo
+  seed.ts         Banco de respaldo base (24 preguntas)
+  seed-extra.ts   Ampliación del banco de respaldo (104 preguntas)
   categories.ts   Categorías, colores e iconos
   types.ts        Tipos compartidos y bindings
 public/
@@ -145,8 +166,11 @@ public/
   lib/            ws.js, api.js, store.js, qr.js, wheel.js, sound.js, confetti.js, awards.js, dom.js
   vendor/         qrcode-generator (QR en el navegador)
 tests/
+  unit.mjs        Banco de preguntas y detector de repeticiones
   smoke.mjs       Prueba de humo del flujo completo
+  replay.mjs      Varias partidas seguidas con reinicio, sin repeticiones
   variety.mjs     Medición de variedad y repeticiones del motor de preguntas
+  load-ts.mjs     Carga módulos TypeScript en Node con esbuild
 ```
 
 ## Notas y límites
@@ -164,5 +188,8 @@ tests/
   puede valer hasta 600 pts por pregunta.
 - La pregunta se empieza a generar en cuanto gira la ruleta. Normalmente está lista al terminar;
   si el modelo tarda más, se muestra la fase «Preparando pregunta…».
-- Si Workers AI o D1 fallan, la partida sigue con el banco semilla y la antirrepetición de la
-  propia sala: nunca se queda bloqueada.
+- En segundo plano se preparan hasta 4 preguntas de reserva. Si no están listas a tiempo, la ronda
+  espera a la generación normal.
+- Si Workers AI o D1 fallan, la partida sigue con el banco semilla de 128 preguntas y la
+  antirrepetición de la propia sala: nunca se queda bloqueada. Si una categoría se agota, se
+  reutiliza la pregunta usada hace más tiempo y se deja constancia en el log del Worker.
