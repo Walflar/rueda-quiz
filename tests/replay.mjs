@@ -18,7 +18,13 @@ import { loadTs } from './load-ts.mjs';
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:8787';
 const ROUNDS = Number(process.env.ROUNDS || 2);
 const GAMES = Number(process.env.GAMES || 3);
+const VALID_ROUNDS = [2, 5, 8, 10, 12];
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+if (!VALID_ROUNDS.includes(ROUNDS)) {
+  console.error(`❌ ROUNDS=${ROUNDS} no es válido; usa uno de ${VALID_ROUNDS.join(', ')}`);
+  process.exit(1);
+}
 
 const { isReused } = await loadTs(
   `export { isReused } from './src/ai';`,
